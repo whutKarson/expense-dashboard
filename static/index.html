@@ -1,0 +1,722 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>消费看板</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --text: #1c2230; --muted: #687083; --border: #e2e5ea;
+    --accent: #2563eb; --accent-text: #ffffff; --danger: #d92d20; --soft: #f0f2f5;
+    --c-HOTEL: #7c3aed; --c-MEAL: #e8590c; --c-TRANSPORT: #0b7fc1; --c-OTHER: #64748b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #101318; --panel: #181d24; --text: #e7eaf0; --muted: #98a1b0; --border: #2a313b;
+      --accent: #5b9cf6; --accent-text: #0b1220; --danger: #f97066; --soft: #1f252e;
+      --c-HOTEL: #a78bfa; --c-MEAL: #fb923c; --c-TRANSPORT: #38bdf8; --c-OTHER: #94a3b8;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #101318; --panel: #181d24; --text: #e7eaf0; --muted: #98a1b0; --border: #2a313b;
+    --accent: #5b9cf6; --accent-text: #0b1220; --danger: #f97066; --soft: #1f252e;
+    --c-HOTEL: #a78bfa; --c-MEAL: #fb923c; --c-TRANSPORT: #38bdf8; --c-OTHER: #94a3b8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+    padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--panel); }
+  header h1 { margin: 0; font-size: 18px; }
+  header h1 small { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 16px; padding: 16px; max-width: 1400px; margin: 0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-width: 0; }
+  .panel h2 { margin: 0 0 12px; font-size: 15px; }
+  aside .panel { position: sticky; top: 16px; }
+  @media (max-width: 900px) { aside .panel { position: static; } }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input, select, textarea, button { font: inherit; color: inherit; }
+  input, select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
+  textarea { resize: vertical; min-height: 54px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  button { cursor: pointer; border: 1px solid var(--border); background: var(--panel); border-radius: 7px; padding: 7px 12px; }
+  button:hover { background: var(--soft); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  button.primary:hover { filter: brightness(1.08); background: var(--accent); }
+  button.danger { color: var(--danger); }
+  button.link { border: none; background: none; padding: 2px 6px; color: var(--accent); }
+  .actions { display: flex; gap: 8px; margin-top: 14px; }
+  .actions .primary { flex: 1; }
+  .drop { margin-top: 4px; border: 1.5px dashed var(--border); border-radius: 8px; padding: 14px; text-align: center;
+    color: var(--muted); cursor: pointer; font-size: 13px; }
+  .drop.over { border-color: var(--accent); color: var(--accent); }
+  .filelist { list-style: none; padding: 0; margin: 8px 0 0; font-size: 12px; }
+  .filelist li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 0; }
+  .filelist li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .filelist li button { flex: none; white-space: nowrap; }
+  .error { color: var(--danger); font-size: 12px; min-height: 18px; margin-top: 8px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  @media (max-width: 640px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .kpi .k { font-size: 12px; color: var(--muted); }
+  .kpi .v { font-size: 22px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .bar .filters { display: flex; gap: 8px; flex-wrap: wrap; }
+  .bar input, .bar select { width: auto; }
+  .charts { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-bottom: 16px; }
+  @media (max-width: 1100px) { .charts { grid-template-columns: 1fr; } }
+  svg { display: block; width: 100%; height: auto; }
+  .axis text { fill: var(--muted); font-size: 11px; }
+  .grid line { stroke: var(--border); }
+  .legend { list-style: none; padding: 0; margin: 12px 0 0; }
+  .legend li { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
+  .legend .amt { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .legend .pct { color: var(--muted); width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+  .dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .empty { color: var(--muted); text-align: center; padding: 28px 0; font-size: 13px; }
+  .tablewrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.note { white-space: normal; max-width: 260px; color: var(--muted); }
+  .badge { display: inline-flex; align-items: center; gap: 5px; }
+  tr.editing td { background: var(--soft); }
+  dialog { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text);
+    width: min(720px, calc(100vw - 32px)); max-height: 85vh; padding: 0; }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  .dlg-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+  .dlg-body { padding: 16px; overflow: auto; max-height: calc(85vh - 56px); }
+  .att { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+  .att img { max-width: 100%; border-radius: 6px; display: block; margin-top: 8px; }
+  .att .meta { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12px; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg);
+    padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  .banner { margin: 16px 16px 0; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel);
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+  .banner[hidden] { display: none; }
+  .att iframe { width: 100%; height: 480px; border: 1px solid var(--border); border-radius: 6px; margin-top: 8px; background: #fff; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .ocr { margin-top: 10px; padding: 8px 10px; border-radius: 7px; background: var(--soft); font-size: 12px; line-height: 1.6; }
+  .ocr[hidden] { display: none; }
+  .ocr.warn { color: var(--danger); }
+  .ocr details { margin-top: 4px; color: var(--muted); }
+  .ocr summary { cursor: pointer; }
+  .ocr pre { white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; margin: 6px 0 0;
+    font: 11px/1.5 ui-monospace, Menlo, monospace; color: var(--text); }
+  input.autofill, select.autofill { outline: 2px solid var(--accent); outline-offset: -1px; background: var(--panel); }
+</style>
+</head>
+<body>
+<header>
+  <h1>消费看板<small>MXN · 数据保存在本机 data/ 文件夹</small></h1>
+  <div class="tools">
+    <button id="btnCsv" type="button">导出本月 CSV</button>
+    <button id="btnRestore" type="button" title="导入旧版（浏览器存储版）导出的备份 JSON">导入旧版备份</button>
+    <input id="restoreFile" type="file" accept="application/json,.json" hidden>
+  </div>
+</header>
+
+<div class="banner" id="legacyBanner" hidden></div>
+<main>
+  <aside>
+    <form class="panel" id="form" novalidate>
+      <h2 id="formTitle">记一笔</h2>
+      <div class="row2">
+        <div><label for="fDate">日期</label><input id="fDate" type="date" required></div>
+        <div><label for="fAmount">金额（MXN）</label><input id="fAmount" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00" required></div>
+      </div>
+      <div class="row2">
+        <div><label for="fCat">类别</label>
+          <select id="fCat">
+            <option value="MEAL">餐饮</option>
+            <option value="TRANSPORT">交通</option>
+            <option value="HOTEL">酒店</option>
+            <option value="OTHER">其他</option>
+          </select>
+        </div>
+        <div><label for="fSub">子类别</label><input id="fSub" list="subList" placeholder="早餐 / Uber …"></div>
+      </div>
+      <datalist id="subList"></datalist>
+      <label for="fMerchant">商家</label><input id="fMerchant" placeholder="可选">
+      <label for="fNote">备注</label><textarea id="fNote" placeholder="可选"></textarea>
+      <label>凭证（png / jpg / pdf，单个 ≤ 10MB；上传后自动识别日期和金额）</label>
+      <div class="drop" id="drop" tabindex="0">拖拽文件到这里，或点击选择</div>
+      <input id="fFiles" type="file" accept="image/png,image/jpeg,application/pdf" multiple hidden>
+      <ul class="filelist" id="existingFiles"></ul>
+      <ul class="filelist" id="newFiles"></ul>
+      <div class="ocr" id="ocrStatus" hidden></div>
+      <div class="error" id="formError"></div>
+      <div class="actions">
+        <button class="primary" type="submit" id="btnSave">保存</button>
+        <button type="button" id="btnCancel" hidden>取消编辑</button>
+      </div>
+      <p class="hint">数据保存在程序目录下的 data/ 文件夹（expenses.db + attachments/）。备份时关闭程序，复制整个 data/ 即可。</p>
+    </form>
+  </aside>
+
+  <section>
+    <div class="bar">
+      <div class="filters">
+        <input id="month" type="month" aria-label="月份">
+        <select id="catFilter" aria-label="类别筛选">
+          <option value="">全部类别</option>
+          <option value="MEAL">餐饮</option>
+          <option value="TRANSPORT">交通</option>
+          <option value="HOTEL">酒店</option>
+          <option value="OTHER">其他</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="k">今日</div><div class="v" id="kToday">–</div></div>
+      <div class="kpi"><div class="k" id="kMonthLabel">本月</div><div class="v" id="kMonth">–</div></div>
+      <div class="kpi"><div class="k" id="kAvgLabel">日均</div><div class="v" id="kAvg">–</div></div>
+      <div class="kpi"><div class="k">笔数</div><div class="v" id="kCount">–</div></div>
+    </div>
+
+    <div class="charts">
+      <div class="panel"><h2>每日花费</h2><div id="dailyChart"></div></div>
+      <div class="panel"><h2>类别占比</h2><div id="catChart"></div></div>
+    </div>
+
+    <div class="panel">
+      <h2>明细</h2>
+      <div class="tablewrap"><table>
+        <thead><tr><th>日期</th><th>类别</th><th>子类别</th><th>商家</th><th class="num">金额</th><th>备注</th><th>凭证</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>
+      <div class="empty" id="tableEmpty" hidden>这个月还没有记录</div>
+    </div>
+  </section>
+</main>
+
+<dialog id="attDialog">
+  <div class="dlg-head"><strong id="attTitle">凭证</strong><button type="button" id="attClose">关闭</button></div>
+  <div class="dlg-body" id="attBody"></div>
+</dialog>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const CATS = { MEAL: '餐饮', TRANSPORT: '交通', HOTEL: '酒店', OTHER: '其他' };
+  const CAT_ORDER = ['HOTEL', 'MEAL', 'TRANSPORT', 'OTHER'];
+  const DEFAULT_SUBS = ['早餐', '午餐', '晚餐', '咖啡', 'Uber', '地铁', '出租车', '机票'];
+  const MAX_FILE = 10 * 1024 * 1024;
+  const OK_TYPES = ['image/png', 'image/jpeg', 'application/pdf'];
+  const fmt = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
+  const money = c => fmt.format(c / 100);
+  const $ = id => document.getElementById(id);
+
+  // ---------- API ----------
+  async function api(path, opts = {}) {
+    let res;
+    try { res = await fetch(path, opts); }
+    catch (e) { throw new Error('连不上本地服务，请确认启动窗口还开着'); }
+    if (res.status === 204) return null;
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* 非 JSON */ }
+    if (!res.ok) throw new Error((data && data.message) || `请求失败（${res.status}）`);
+    return data;
+  }
+  const jsonOpts = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const uploadAtt = (expenseId, name, blob) => api(`/api/expenses/${expenseId}/attachments?name=${encodeURIComponent(name || '')}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
+
+  // ---------- state ----------
+  let expenses = [];
+  let attCounts = new Map();
+  let editingId = null;
+  let pendingFiles = [];
+  let removedAttIds = new Set();
+
+  // ---------- helpers ----------
+  const pad = n => String(n).padStart(2, '0');
+  const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const todayStr = () => ymd(new Date());
+  const monthStr = () => todayStr().slice(0, 7);
+  const daysInMonth = m => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo, 0).getDate(); };
+  function el(tag, attrs = {}, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') n.className = v;
+      else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+      else if (v !== false && v != null) n.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat()) if (kid != null) n.append(kid instanceof Node ? kid : String(kid));
+    return n;
+  }
+  function svgEl(tag, attrs = {}, ...kids) {
+    const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    for (const kid of kids.flat()) if (kid != null) n.append(kid instanceof Node ? kid : String(kid));
+    return n;
+  }
+  let toastTimer;
+  function toast(msg) {
+    const t = $('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+  }
+  const catDot = c => el('span', { class: 'dot', style: `background:var(--c-${c})` });
+  const sizeStr = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+  function download(name, blob) {
+    const url = URL.createObjectURL(blob);
+    const a = el('a', { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // ---------- load & render ----------
+  async function reload() {
+    expenses = await api('/api/expenses');
+    attCounts = new Map(expenses.map(e => [e.id, e.attachmentCount || 0]));
+    const subs = new Set(DEFAULT_SUBS);
+    expenses.forEach(e => e.subCategory && subs.add(e.subCategory));
+    $('subList').replaceChildren(...[...subs].map(s => el('option', { value: s })));
+    render();
+  }
+
+  function render() {
+    const m = $('month').value || monthStr();
+    const catF = $('catFilter').value;
+    const inMonth = expenses.filter(e => e.spentOn.startsWith(m));
+    const today = todayStr();
+    const sum = arr => arr.reduce((s, e) => s + e.amountMinor, 0);
+
+    const monthTotal = sum(inMonth);
+    const cur = monthStr();
+    const dayCount = m === cur ? Number(today.slice(8)) : daysInMonth(m);
+    $('kToday').textContent = money(sum(expenses.filter(e => e.spentOn === today)));
+    $('kMonthLabel').textContent = m === cur ? '本月' : `${m} 合计`;
+    $('kMonth').textContent = money(monthTotal);
+    $('kAvgLabel').textContent = `日均（按 ${dayCount} 天）`;
+    $('kAvg').textContent = money(Math.round(monthTotal / dayCount));
+    $('kCount').textContent = inMonth.length;
+
+    renderDaily(m, inMonth);
+    renderCats(inMonth, monthTotal);
+    renderTable(inMonth.filter(e => !catF || e.category === catF));
+  }
+
+  function niceMax(v) {
+    if (v <= 0) return 10000;
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    for (const s of [1, 2, 2.5, 5, 10]) if (s * p >= v) return s * p;
+    return 10 * p;
+  }
+  const shortMoney = c => { const v = c / 100; return v >= 1000 ? '$' + (v / 1000).toFixed(v >= 10000 ? 0 : 1) + 'k' : '$' + Math.round(v); };
+
+  function renderDaily(m, list) {
+    const box = $('dailyChart');
+    if (!list.length) { box.replaceChildren(el('div', { class: 'empty' }, '暂无数据')); return; }
+    const days = daysInMonth(m);
+    const byDay = Array.from({ length: days }, () => ({ HOTEL: 0, MEAL: 0, TRANSPORT: 0, OTHER: 0 }));
+    for (const e of list) byDay[Number(e.spentOn.slice(8)) - 1][e.category] += e.amountMinor;
+    const totals = byDay.map(d => CAT_ORDER.reduce((s, c) => s + d[c], 0));
+    const W = 760, H = 250, L = 52, R = 8, T = 10, B = 26;
+    const pw = W - L - R, ph = H - T - B;
+    const max = niceMax(Math.max(...totals));
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '每日花费堆叠柱状图' });
+    const grid = svgEl('g', { class: 'grid' }), axis = svgEl('g', { class: 'axis' });
+    for (let i = 0; i <= 4; i++) {
+      const y = T + ph - (ph * i) / 4;
+      grid.append(svgEl('line', { x1: L, x2: W - R, y1: y, y2: y }));
+      axis.append(svgEl('text', { x: L - 8, y: y + 4, 'text-anchor': 'end' }, shortMoney((max * i) / 4)));
+    }
+    const step = pw / days, bw = Math.max(3, step * 0.68);
+    const bars = svgEl('g');
+    byDay.forEach((d, i) => {
+      const x = L + i * step + (step - bw) / 2;
+      let y = T + ph;
+      for (const c of CAT_ORDER) {
+        if (!d[c]) continue;
+        const h = (d[c] / max) * ph;
+        y -= h;
+        bars.append(svgEl('rect', { x, y, width: bw, height: Math.max(h, 0.5), fill: `var(--c-${c})`, rx: 1.5 },
+          svgEl('title', {}, `${m}-${pad(i + 1)} ${CATS[c]} ${money(d[c])}`)));
+      }
+      if (totals[i]) bars.lastChild.querySelector('title').textContent += `\n当日合计 ${money(totals[i])}`;
+      const every = days > 20 ? 5 : 2;
+      if (i === 0 || (i + 1) % every === 0) axis.append(svgEl('text', { x: L + i * step + step / 2, y: H - 8, 'text-anchor': 'middle' }, i + 1));
+    });
+    svg.append(grid, bars, axis);
+    const legend = el('ul', { class: 'legend', style: 'display:flex;gap:14px;flex-wrap:wrap' },
+      CAT_ORDER.map(c => el('li', {}, catDot(c), CATS[c])));
+    box.replaceChildren(svg, legend);
+  }
+
+  function renderCats(list, total) {
+    const box = $('catChart');
+    if (!list.length) { box.replaceChildren(el('div', { class: 'empty' }, '暂无数据')); return; }
+    const by = Object.fromEntries(CAT_ORDER.map(c => [c, 0]));
+    list.forEach(e => { by[e.category] += e.amountMinor; });
+    const cats = CAT_ORDER.filter(c => by[c] > 0).sort((a, b) => by[b] - by[a]);
+    const r = 54, C = 2 * Math.PI * r;
+    const svg = svgEl('svg', { viewBox: '0 0 160 160', role: 'img', 'aria-label': '类别占比环形图', style: 'max-width:200px;margin:0 auto' });
+    let off = 0;
+    for (const c of cats) {
+      const len = (by[c] / total) * C;
+      svg.append(svgEl('circle', { cx: 80, cy: 80, r, fill: 'none', stroke: `var(--c-${c})`, 'stroke-width': 22,
+        'stroke-dasharray': `${len} ${C - len}`, 'stroke-dashoffset': -off, transform: 'rotate(-90 80 80)' },
+        svgEl('title', {}, `${CATS[c]} ${money(by[c])}`)));
+      off += len;
+    }
+    svg.append(svgEl('text', { x: 80, y: 84, 'text-anchor': 'middle', style: 'fill:var(--text);font-size:13px;font-weight:600' }, shortMoney(total)));
+    const legend = el('ul', { class: 'legend' }, cats.map(c => el('li', {}, catDot(c), CATS[c],
+      el('span', { class: 'amt' }, money(by[c])), el('span', { class: 'pct' }, Math.round((by[c] / total) * 100) + '%'))));
+    box.replaceChildren(svg, legend);
+  }
+
+  function renderTable(list) {
+    list = [...list].sort((a, b) => b.spentOn.localeCompare(a.spentOn) || b.id - a.id);
+    $('tableEmpty').hidden = list.length > 0;
+    $('rows').replaceChildren(...list.map(e => {
+      const n = attCounts.get(e.id) || 0;
+      return el('tr', { class: e.id === editingId ? 'editing' : '' },
+        el('td', {}, e.spentOn.slice(5)),
+        el('td', {}, el('span', { class: 'badge' }, catDot(e.category), CATS[e.category])),
+        el('td', {}, e.subCategory || ''),
+        el('td', {}, e.merchant || ''),
+        el('td', { class: 'num' }, money(e.amountMinor)),
+        el('td', { class: 'note' }, e.note || ''),
+        el('td', {}, n ? el('button', { class: 'link', type: 'button', onclick: () => showAtts(e) }, `📎 ${n}`) : ''),
+        el('td', {},
+          el('button', { class: 'link', type: 'button', onclick: () => startEdit(e) }, '编辑'),
+          el('button', { class: 'link danger', type: 'button', onclick: () => removeExpense(e) }, '删除')));
+    }));
+  }
+
+  // ---------- attachments viewer ----------
+  async function showAtts(e) {
+    let atts;
+    try { atts = (await api(`/api/expenses/${e.id}`)).attachments; } catch (err) { toast(err.message); return; }
+    $('attTitle').textContent = `凭证 · ${e.spentOn} ${CATS[e.category]} ${money(e.amountMinor)}`;
+    $('attBody').replaceChildren(...atts.map(a => {
+      const url = a.url;
+      return el('div', { class: 'att' },
+        el('div', { class: 'meta' }, el('span', {}, `${a.originalName} · ${sizeStr(a.sizeBytes)}`),
+          el('span', {}, el('a', { href: url, target: '_blank', rel: 'noopener' }, '新窗口打开'), ' ',
+            el('a', { href: url + '?download=1' }, '下载'))),
+        a.mimeType.startsWith('image/') ? el('img', { src: url, alt: a.originalName })
+          : el('iframe', { src: url, title: a.originalName }));
+    }));
+    $('attDialog').showModal();
+  }
+  $('attClose').onclick = () => $('attDialog').close();
+
+  // ---------- form ----------
+  function resetForm() {
+    editingId = null; pendingFiles = []; removedAttIds = new Set();
+    touched.clear(); ocrToken++; clearAutofill(); showOcr(null);
+    $('form').reset();
+    $('fDate').value = todayStr();
+    $('formTitle').textContent = '记一笔';
+    $('btnSave').textContent = '保存';
+    $('btnCancel').hidden = true;
+    $('existingFiles').replaceChildren();
+    $('formError').textContent = '';
+    renderNewFiles();
+  }
+  async function startEdit(e) {
+    resetForm();
+    editingId = e.id;
+    $('fDate').value = e.spentOn;
+    $('fAmount').value = (e.amountMinor / 100).toFixed(2);
+    $('fCat').value = e.category;
+    $('fSub').value = e.subCategory || '';
+    $('fMerchant').value = e.merchant || '';
+    $('fNote').value = e.note || '';
+    $('formTitle').textContent = '编辑记录';
+    $('btnSave').textContent = '保存修改';
+    $('btnCancel').hidden = false;
+    let atts = [];
+    try { atts = (await api(`/api/expenses/${e.id}`)).attachments; } catch (err) { $('formError').textContent = err.message; }
+    if (editingId !== e.id) return;
+    const ul = $('existingFiles');
+    ul.replaceChildren(...atts.map(a => {
+      const li = el('li', {}, el('span', {}, `📎 ${a.originalName}`));
+      const btn = el('button', { class: 'link danger', type: 'button', onclick: () => {
+        if (removedAttIds.has(a.id)) { removedAttIds.delete(a.id); btn.textContent = '移除'; li.style.opacity = 1; }
+        else { removedAttIds.add(a.id); btn.textContent = '撤销'; li.style.opacity = .45; }
+      } }, '移除');
+      li.append(btn); return li;
+    }));
+    render();
+    $('fAmount').focus();
+  }
+  $('btnCancel').onclick = () => { resetForm(); render(); };
+
+  function addFiles(files) {
+    const errs = [], added = [];
+    for (const f of files) {
+      if (!OK_TYPES.includes(f.type)) errs.push(`${f.name}：只支持 png / jpg / pdf`);
+      else if (f.size > MAX_FILE) errs.push(`${f.name}：超过 10MB`);
+      else { pendingFiles.push(f); added.push(f); }
+    }
+    $('formError').textContent = errs.join('；');
+    renderNewFiles();
+    // 只在"记一笔"时自动识别；编辑已有记录时不改动已填内容
+    if (added.length && !editingId) recognize(added);
+  }
+
+  // ---------- 小票识别 ----------
+  const OCR_FIELDS = ['fDate', 'fAmount', 'fCat', 'fSub', 'fMerchant'];
+  const touched = new Set();   // 用户亲手改过的字段，识别结果不覆盖
+  let ocrToken = 0;
+  OCR_FIELDS.forEach(id => {
+    const n = $(id);
+    const mark = () => { touched.add(id); n.classList.remove('autofill'); };
+    n.addEventListener('input', mark); n.addEventListener('change', mark);
+  });
+  function clearAutofill() { OCR_FIELDS.forEach(id => $(id).classList.remove('autofill')); }
+  function showOcr(content, warn) {
+    const box = $('ocrStatus');
+    if (content == null) { box.hidden = true; box.replaceChildren(); return; }
+    box.classList.toggle('warn', !!warn);
+    box.replaceChildren(...[].concat(content));
+    box.hidden = false;
+  }
+  function fill(id, value, onlyIfEmpty) {
+    if (value == null || value === '' || touched.has(id)) return false;
+    const n = $(id);
+    if (onlyIfEmpty && n.value.trim()) return false;
+    n.value = value; n.classList.add('autofill');
+    return true;
+  }
+  async function recognize(files) {
+    const token = ++ocrToken;
+    for (const f of files) {
+      showOcr(`正在识别「${f.name}」…`);
+      const slow = setTimeout(() => { if (token === ocrToken) showOcr(`正在识别「${f.name}」…（第一次使用需要准备约半分钟）`); }, 4000);
+      let r;
+      try {
+        r = await api(`/api/ocr?name=${encodeURIComponent(f.name)}`,
+          { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+      } catch (err) {
+        clearTimeout(slow);
+        if (token !== ocrToken) return;
+        showOcr(`识别失败：${err.message}。可以手动填写，凭证照常保存。`, true);
+        return;
+      }
+      clearTimeout(slow);
+      if (token !== ocrToken) return;   // 期间表单被重置或又拖入了新文件
+      if (r.amountMinor == null && r.spentOn == null && files.indexOf(f) < files.length - 1) continue;
+      applyOcr(f, r);
+      return;
+    }
+  }
+  function applyOcr(f, r) {
+    const filled = [];
+    if (fill('fDate', r.spentOn)) filled.push(`日期 ${r.spentOn}`);
+    if (r.amountMinor != null && fill('fAmount', (r.amountMinor / 100).toFixed(2), true)) filled.push(`金额 ${money(r.amountMinor)}`);
+    if (r.category && fill('fCat', r.category)) filled.push(`类别 ${CATS[r.category]}`);
+    if (fill('fSub', r.subCategory, true)) filled.push(`子类别 ${r.subCategory}`);
+    if (fill('fMerchant', r.merchant, true)) filled.push(`商家 ${r.merchant}`);
+    const parts = [];
+    let warn = false;
+    if (r.amountMinor == null && r.spentOn == null) {
+      parts.push(`没能从「${f.name}」识别出日期或金额，请手动填写。`); warn = true;
+    } else if (!filled.length) {
+      parts.push(`已识别「${f.name}」，你已填写的内容保持不变。`);
+    } else {
+      parts.push(`已从「${f.name}」自动填写：${filled.join('，')}。请核对后保存。`);
+      const unsure = [];
+      if (r.confidence && r.confidence.amount === 'low' && r.amountMinor != null) unsure.push('金额');
+      if (r.confidence && r.confidence.date === 'low' && r.spentOn) unsure.push('日期');
+      if (r.amountMinor == null) unsure.push('金额没识别到');
+      if (r.spentOn == null) unsure.push('日期没识别到');
+      if (unsure.length) { parts.push(el('br'), `⚠ 请特别留意：${unsure.join('、')}`); warn = true; }
+    }
+    const ev = r.evidence || {};
+    const det = el('details', {}, el('summary', {}, '查看识别出的文字'),
+      el('pre', {}, (ev.amountLine ? `金额所在行：${ev.amountLine}\n` : '') + (ev.dateLine ? `日期所在行：${ev.dateLine}\n` : '') +
+        (ev.amountLine || ev.dateLine ? '\n' : '') + (r.text || '（空）')));
+    showOcr([...parts, det], warn);
+    if (filled.length) $('fAmount').focus();
+  }
+  function renderNewFiles() {
+    $('newFiles').replaceChildren(...pendingFiles.map((f, i) => el('li', {},
+      el('span', {}, `＋ ${f.name}（${sizeStr(f.size)}）`),
+      el('button', { class: 'link danger', type: 'button', onclick: () => { pendingFiles.splice(i, 1); renderNewFiles(); } }, '移除'))));
+  }
+  const drop = $('drop');
+  drop.onclick = () => $('fFiles').click();
+  drop.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); $('fFiles').click(); } };
+  $('fFiles').onchange = ev => { addFiles([...ev.target.files]); ev.target.value = ''; };
+  drop.ondragover = ev => { ev.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = ev => { ev.preventDefault(); drop.classList.remove('over'); addFiles([...ev.dataTransfer.files]); };
+
+  $('form').onsubmit = async ev => {
+    ev.preventDefault();
+    const amountMinor = Math.round(parseFloat($('fAmount').value) * 100);
+    const spentOn = $('fDate').value;
+    if (!spentOn) { $('formError').textContent = '请选择日期'; return; }
+    if (!Number.isFinite(amountMinor) || amountMinor <= 0) { $('formError').textContent = '金额必须大于 0'; $('fAmount').focus(); return; }
+    const record = {
+      spentOn, amountMinor, currency: 'MXN',
+      category: $('fCat').value,
+      subCategory: $('fSub').value.trim() || null,
+      merchant: $('fMerchant').value.trim() || null,
+      note: $('fNote').value.trim() || null,
+    };
+    const files = pendingFiles.slice();
+    const wasEditing = editingId;
+    const removed = [...removedAttIds];
+    const btn = $('btnSave');
+    let id, fileErrs = [];
+    btn.disabled = true;
+    try {
+      const saved = wasEditing ? await api(`/api/expenses/${wasEditing}`, jsonOpts('PUT', record))
+                               : await api('/api/expenses', jsonOpts('POST', record));
+      id = saved.id;
+    } catch (err) {
+      btn.disabled = false;
+      $('formError').textContent = '保存失败：' + (err && err.message || err);
+      return;
+    }
+    for (const aid of removed) {
+      try { await api(`/api/attachments/${aid}`, { method: 'DELETE' }); } catch (err) { fileErrs.push(`移除凭证失败：${err.message}`); }
+    }
+    for (const f of files) {
+      try { await uploadAtt(id, f.name, f); } catch (err) { fileErrs.push(`${f.name}：${err.message}`); }
+    }
+    btn.disabled = false;
+    const keepDate = spentOn, keepCat = record.category;
+    resetForm();
+    if (!wasEditing) { $('fDate').value = keepDate; $('fCat').value = keepCat; }
+    if (spentOn.slice(0, 7) !== $('month').value) $('month').value = spentOn.slice(0, 7);
+    await reload();
+    if (fileErrs.length) $('formError').textContent = '记录已保存，但部分凭证未处理成功：' + fileErrs.join('；');
+    toast(wasEditing ? '已保存修改' : '已记录');
+    $('fAmount').focus();
+  };
+
+  async function removeExpense(e) {
+    const n = attCounts.get(e.id) || 0;
+    if (!confirm(`删除 ${e.spentOn} ${CATS[e.category]} ${money(e.amountMinor)}${n ? `（含 ${n} 个凭证）` : ''}？删除后无法恢复。`)) return;
+    try { await api(`/api/expenses/${e.id}`, { method: 'DELETE' }); } catch (err) { toast('删除失败：' + err.message); return; }
+    if (editingId === e.id) resetForm();
+    await reload();
+    toast('已删除');
+  }
+
+  // ---------- CSV ----------
+  $('btnCsv').onclick = () => {
+    const m = $('month').value || monthStr();
+    if (!expenses.some(e => e.spentOn.startsWith(m))) { toast('这个月没有记录'); return; }
+    const a = el('a', { href: `/api/export.csv?month=${m}`, download: `expenses-${m}.csv` });
+    document.body.append(a); a.click(); a.remove();
+  };
+
+  // ---------- 旧版（浏览器 IndexedDB 版）数据导入 ----------
+  const LEGACY_FLAG = 'expense-dashboard.legacyImported';
+  // 把旧记录和凭证逐条写入本地服务；atts 里每项带 blob
+  async function importLegacy(oldExpenses, oldAtts) {
+    const idMap = new Map();
+    let okE = 0, okA = 0, fail = 0;
+    for (const e of oldExpenses) {
+      try {
+        const saved = await api('/api/expenses', jsonOpts('POST', {
+          spentOn: e.spentOn, amountMinor: e.amountMinor, currency: 'MXN', category: e.category,
+          subCategory: e.subCategory || null, merchant: e.merchant || null, note: e.note || null }));
+        idMap.set(e.id, saved.id); okE++;
+      } catch (err) { fail++; }
+    }
+    for (const a of oldAtts) {
+      const newId = idMap.get(a.expenseId);
+      if (!newId || !a.blob) { fail++; continue; }
+      try { await uploadAtt(newId, a.name, a.blob); okA++; } catch (err) { fail++; }
+    }
+    return { okE, okA, fail };
+  }
+  // 只读地打开旧库；如果旧库不存在则不创建
+  function readLegacyDb() {
+    return new Promise(resolve => {
+      if (!('indexedDB' in window)) return resolve(null);
+      let req;
+      try { req = indexedDB.open('expense-dashboard', 1); } catch (e) { return resolve(null); }
+      req.onupgradeneeded = () => { req.transaction.abort(); };
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+      req.onsuccess = () => {
+        const d = req.result;
+        try {
+          const t = d.transaction(['expenses', 'attachments'], 'readonly');
+          const ex = t.objectStore('expenses').getAll(), at = t.objectStore('attachments').getAll();
+          t.oncomplete = () => { d.close(); resolve({ expenses: ex.result || [], attachments: at.result || [] }); };
+          t.onerror = t.onabort = () => { d.close(); resolve(null); };
+        } catch (e) { d.close(); resolve(null); }
+      };
+    });
+  }
+  function importDone(r) {
+    toast(`已导入 ${r.okE} 条记录、${r.okA} 个凭证` + (r.fail ? `，${r.fail} 项失败` : ''));
+  }
+  async function checkLegacy() {
+    let flagged = false;
+    try { flagged = !!localStorage.getItem(LEGACY_FLAG); } catch (e) { /* ignore */ }
+    if (flagged) return;
+    const old = await readLegacyDb();
+    if (!old || !old.expenses.length) return;
+    const banner = $('legacyBanner');
+    const setFlag = () => { try { localStorage.setItem(LEGACY_FLAG, new Date().toISOString()); } catch (e) { /* ignore */ } };
+    const go = el('button', { class: 'primary', type: 'button', onclick: async () => {
+      go.disabled = true; go.textContent = '导入中…';
+      const r = await importLegacy(old.expenses, old.attachments);
+      if (r.okE) setFlag();
+      banner.hidden = true;
+      await reload(); importDone(r);
+    } }, '导入到新版');
+    const skip = el('button', { type: 'button', onclick: () => { setFlag(); banner.hidden = true; } }, '不再提示');
+    banner.replaceChildren(
+      el('span', {}, `发现旧版看板（浏览器存储）里有 ${old.expenses.length} 条记录、${old.attachments.length} 个凭证。导入后会保存到 data/ 文件夹，旧数据不会被改动。`),
+      el('span', { style: 'display:flex;gap:8px' }, go, skip));
+    banner.hidden = false;
+  }
+  $('btnRestore').onclick = () => $('restoreFile').click();
+  $('restoreFile').onchange = async ev => {
+    const file = ev.target.files[0]; ev.target.value = '';
+    if (!file) return;
+    let data;
+    try { data = JSON.parse(await file.text()); } catch (e) { alert('文件不是有效的备份 JSON'); return; }
+    if (data.app !== 'expense-dashboard' || !Array.isArray(data.expenses)) { alert('这不是旧版看板导出的备份文件'); return; }
+    if (!confirm(`把备份里的 ${data.expenses.length} 条记录、${(data.attachments || []).length} 个凭证追加到当前数据？\n（是追加，不会覆盖现有记录；重复导入会产生重复记录）`)) return;
+    const atts = [];
+    for (const a of data.attachments || []) {
+      const { data: d, ...rest } = a;
+      try { atts.push({ ...rest, blob: await (await fetch(d)).blob() }); } catch (e) { atts.push({ ...rest, blob: null }); }
+    }
+    const r = await importLegacy(data.expenses, atts);
+    await reload(); importDone(r);
+  };
+
+  $('month').onchange = render;
+  $('catFilter').onchange = render;
+
+  // ---------- init ----------
+  (async () => {
+    $('month').value = monthStr();
+    resetForm();
+    try {
+      await reload();
+    } catch (err) {
+      document.querySelector('main').replaceChildren(el('div', { class: 'panel', style: 'grid-column:1/-1' },
+        el('h2', {}, '无法连接本地服务'),
+        el('p', {}, String(err && err.message || err)),
+        el('p', { class: 'hint' }, '请双击 start-dashboard.command 启动后，再刷新这个页面。')));
+      return;
+    }
+    checkLegacy();
+  })();
+})();
+</script>
+</body>
+</html>

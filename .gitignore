@@ -1,0 +1,14 @@
+# 个人数据：数据库和小票凭证，绝不提交
+data/
+
+# 识别程序编译产物（首次使用时自动生成）
+tools/bin/
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# macOS / 编辑器
+.DS_Store
+.idea/
+.vscode/

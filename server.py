@@ -1,0 +1,671 @@
+#!/usr/bin/env python3
+"""本地消费看板：单文件后端，只依赖 Python 标准库（兼容 Python 3.9+）。
+
+启动：python3 server.py        然后打开 http://127.0.0.1:8765
+数据：data/expenses.db（SQLite） + data/attachments/YYYY/MM/<uuid>.<ext>
+备份：停止程序后复制整个 data/ 目录。
+
+API 与 DESIGN.md 第 5 节一致，唯一区别：附件用"原始字节 + ?name="上传，
+而不是 multipart（这样不需要第三方库）。
+
+小票识别（OCR）：POST /api/ocr 由 tools/ocr.swift 调用 macOS 自带的 Vision 完成，
+首次使用时自动编译；识别出的文字由 ocr_extract.py 提取日期、金额、商家。
+"""
+import json
+import mimetypes
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import uuid
+from datetime import date, datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, urlparse
+
+from ocr_extract import extract_fields
+
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("EXPENSE_PORT", "8765"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+DATA_DIR = os.environ.get("EXPENSE_DATA_DIR") or os.path.join(BASE_DIR, "data")
+ATT_DIR = os.path.join(DATA_DIR, "attachments")
+DB_PATH = os.path.join(DATA_DIR, "expenses.db")
+TOOLS_DIR = os.path.join(BASE_DIR, "tools")
+OCR_SRC = os.path.join(TOOLS_DIR, "ocr.swift")
+OCR_BIN = os.path.join(TOOLS_DIR, "bin", "ocr")
+OCR_CMD_OVERRIDE = os.environ.get("EXPENSE_OCR_CMD")   # 测试用：替换识别程序
+
+CATEGORIES = ("HOTEL", "MEAL", "TRANSPORT", "OTHER")
+MAX_FILE = 10 * 1024 * 1024
+MAX_JSON = 1024 * 1024
+EXT_BY_MIME = {"image/png": "png", "image/jpeg": "jpg", "application/pdf": "pdf"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS expense (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  spent_on      TEXT    NOT NULL,              -- YYYY-MM-DD
+  category      TEXT    NOT NULL,
+  sub_category  TEXT,
+  amount_minor  INTEGER NOT NULL,              -- 以"分"存储
+  currency      TEXT    NOT NULL DEFAULT 'MXN',
+  merchant      TEXT,
+  note          TEXT,
+  created_at    TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_expense_spent_on ON expense (spent_on);
+CREATE INDEX IF NOT EXISTS idx_expense_cat_date ON expense (category, spent_on);
+CREATE TABLE IF NOT EXISTS attachment (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  expense_id    INTEGER NOT NULL REFERENCES expense (id) ON DELETE CASCADE,
+  original_name TEXT    NOT NULL,
+  stored_path   TEXT    NOT NULL,              -- 相对 data/attachments/
+  mime_type     TEXT    NOT NULL,
+  size_bytes    INTEGER NOT NULL,
+  created_at    TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attachment_expense ON attachment (expense_id);
+"""
+
+_lock = threading.Lock()
+_conn = None
+
+
+class ApiError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def init_db():
+    global _conn
+    os.makedirs(ATT_DIR, exist_ok=True)
+    _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    _conn.row_factory = sqlite3.Row
+    _conn.execute("PRAGMA foreign_keys = ON")
+    _conn.executescript(SCHEMA)
+    _conn.commit()
+
+
+# ---------- 校验 ----------
+def parse_date(value, field):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ApiError(400, "INVALID_DATE", "%s 必须是 YYYY-MM-DD" % field)
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise ApiError(400, "INVALID_DATE", "%s 不是有效日期" % field)
+    return value
+
+
+def clean_text(value, field, limit):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ApiError(400, "INVALID_FIELD", "%s 必须是文本" % field)
+    value = value.strip()
+    if len(value) > limit:
+        raise ApiError(400, "INVALID_FIELD", "%s 不能超过 %d 个字符" % (field, limit))
+    return value or None
+
+
+def validate_expense(body):
+    if not isinstance(body, dict):
+        raise ApiError(400, "INVALID_BODY", "请求体必须是 JSON 对象")
+    amount = body.get("amountMinor")
+    if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0 or amount > 10 ** 12:
+        raise ApiError(400, "INVALID_AMOUNT", "amountMinor 必须是大于 0 的整数（单位：分）")
+    category = body.get("category")
+    if category not in CATEGORIES:
+        raise ApiError(400, "INVALID_CATEGORY", "category 必须是 %s 之一" % " / ".join(CATEGORIES))
+    currency = body.get("currency") or "MXN"
+    if currency != "MXN":
+        raise ApiError(400, "INVALID_CURRENCY", "v1 只支持 MXN")
+    return {
+        "spent_on": parse_date(body.get("spentOn"), "spentOn"),
+        "category": category,
+        "sub_category": clean_text(body.get("subCategory"), "subCategory", 60),
+        "amount_minor": amount,
+        "currency": currency,
+        "merchant": clean_text(body.get("merchant"), "merchant", 120),
+        "note": clean_text(body.get("note"), "note", 1000),
+    }
+
+
+def sniff_mime(data):
+    """按文件内容判断类型，不信任扩展名和 Content-Type。"""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:1024].lstrip(b"\xef\xbb\xbf\r\n\t ").startswith(b"%PDF-"):
+        return "application/pdf"
+    return None
+
+
+# ---------- 行 -> JSON ----------
+def expense_json(row, attachments=None):
+    out = {
+        "id": row["id"],
+        "spentOn": row["spent_on"],
+        "category": row["category"],
+        "subCategory": row["sub_category"],
+        "amountMinor": row["amount_minor"],
+        "currency": row["currency"],
+        "merchant": row["merchant"],
+        "note": row["note"],
+        "createdAt": row["created_at"],
+    }
+    if "attachment_count" in row.keys():
+        out["attachmentCount"] = row["attachment_count"]
+    if attachments is not None:
+        out["attachments"] = [attachment_json(a) for a in attachments]
+        out["attachmentCount"] = len(attachments)
+    return out
+
+
+def attachment_json(row):
+    return {
+        "id": row["id"],
+        "expenseId": row["expense_id"],
+        "originalName": row["original_name"],
+        "mimeType": row["mime_type"],
+        "sizeBytes": row["size_bytes"],
+        "createdAt": row["created_at"],
+        "url": "/api/attachments/%d" % row["id"],
+    }
+
+
+def remove_file(stored_path):
+    full = os.path.normpath(os.path.join(ATT_DIR, stored_path))
+    if not full.startswith(os.path.normpath(ATT_DIR) + os.sep):
+        return
+    try:
+        os.remove(full)
+    except FileNotFoundError:
+        pass
+    except OSError as err:
+        print("警告：附件文件删除失败 %s: %s" % (full, err), file=sys.stderr)
+
+
+# ---------- 业务 ----------
+def get_expense_row(expense_id):
+    row = _conn.execute("SELECT * FROM expense WHERE id = ?", (expense_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "消费记录 %d 不存在" % expense_id)
+    return row
+
+
+def list_expenses(q):
+    where, args = [], []
+    if q.get("from"):
+        where.append("e.spent_on >= ?")
+        args.append(parse_date(q["from"], "from"))
+    if q.get("to"):
+        where.append("e.spent_on <= ?")
+        args.append(parse_date(q["to"], "to"))
+    if q.get("category"):
+        if q["category"] not in CATEGORIES:
+            raise ApiError(400, "INVALID_CATEGORY", "category 无效")
+        where.append("e.category = ?")
+        args.append(q["category"])
+    sql = (
+        "SELECT e.*, (SELECT COUNT(*) FROM attachment a WHERE a.expense_id = e.id) AS attachment_count "
+        "FROM expense e %s ORDER BY e.spent_on DESC, e.id DESC" % ("WHERE " + " AND ".join(where) if where else "")
+    )
+    with _lock:
+        return [expense_json(r) for r in _conn.execute(sql, args).fetchall()]
+
+
+def get_expense(expense_id):
+    with _lock:
+        row = get_expense_row(expense_id)
+        atts = _conn.execute("SELECT * FROM attachment WHERE expense_id = ? ORDER BY id", (expense_id,)).fetchall()
+        return expense_json(row, atts)
+
+
+def create_expense(body):
+    v = validate_expense(body)
+    with _lock:
+        cur = _conn.execute(
+            "INSERT INTO expense (spent_on, category, sub_category, amount_minor, currency, merchant, note, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (v["spent_on"], v["category"], v["sub_category"], v["amount_minor"], v["currency"], v["merchant"], v["note"], now_iso()),
+        )
+        _conn.commit()
+        new_id = cur.lastrowid
+    return get_expense(new_id)
+
+
+def update_expense(expense_id, body):
+    v = validate_expense(body)
+    with _lock:
+        get_expense_row(expense_id)
+        _conn.execute(
+            "UPDATE expense SET spent_on = ?, category = ?, sub_category = ?, amount_minor = ?, currency = ?, merchant = ?, note = ? WHERE id = ?",
+            (v["spent_on"], v["category"], v["sub_category"], v["amount_minor"], v["currency"], v["merchant"], v["note"], expense_id),
+        )
+        _conn.commit()
+    return get_expense(expense_id)
+
+
+def delete_expense(expense_id):
+    with _lock:
+        get_expense_row(expense_id)
+        paths = [r["stored_path"] for r in _conn.execute("SELECT stored_path FROM attachment WHERE expense_id = ?", (expense_id,))]
+        _conn.execute("DELETE FROM attachment WHERE expense_id = ?", (expense_id,))
+        _conn.execute("DELETE FROM expense WHERE id = ?", (expense_id,))
+        _conn.commit()
+    for p in paths:
+        remove_file(p)
+
+
+def add_attachment(expense_id, name, data):
+    if not data:
+        raise ApiError(400, "EMPTY_FILE", "文件是空的")
+    if len(data) > MAX_FILE:
+        raise ApiError(413, "FILE_TOO_LARGE", "单个文件不能超过 10MB")
+    mime = sniff_mime(data)
+    if mime is None:
+        raise ApiError(415, "UNSUPPORTED_TYPE", "只支持 png / jpg / pdf")
+    name = os.path.basename((name or "").replace("\\", "/")).strip()[:200] or ("attachment." + EXT_BY_MIME[mime])
+    with _lock:
+        get_expense_row(expense_id)
+    today = date.today()
+    rel = "%04d/%02d/%s.%s" % (today.year, today.month, uuid.uuid4().hex, EXT_BY_MIME[mime])
+    full = os.path.join(ATT_DIR, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    # 先落盘再写库；写库失败则删除已落盘文件
+    with open(full, "wb") as f:
+        f.write(data)
+    try:
+        with _lock:
+            cur = _conn.execute(
+                "INSERT INTO attachment (expense_id, original_name, stored_path, mime_type, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (expense_id, name, rel, mime, len(data), now_iso()),
+            )
+            _conn.commit()
+            row = _conn.execute("SELECT * FROM attachment WHERE id = ?", (cur.lastrowid,)).fetchone()
+    except Exception:
+        with _lock:
+            _conn.rollback()
+        remove_file(rel)
+        raise
+    return attachment_json(row)
+
+
+def get_attachment_row(att_id):
+    with _lock:
+        row = _conn.execute("SELECT * FROM attachment WHERE id = ?", (att_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "附件 %d 不存在" % att_id)
+    return row
+
+
+def delete_attachment(att_id):
+    row = get_attachment_row(att_id)
+    with _lock:
+        _conn.execute("DELETE FROM attachment WHERE id = ?", (att_id,))
+        _conn.commit()
+    remove_file(row["stored_path"])
+
+
+def stats_daily(q):
+    if not q.get("from") or not q.get("to"):
+        raise ApiError(400, "MISSING_PARAM", "需要 from 和 to（YYYY-MM-DD）")
+    f, t = parse_date(q["from"], "from"), parse_date(q["to"], "to")
+    with _lock:
+        rows = _conn.execute(
+            "SELECT spent_on, category, SUM(amount_minor) AS total, COUNT(*) AS n FROM expense "
+            "WHERE spent_on BETWEEN ? AND ? GROUP BY spent_on, category ORDER BY spent_on, category",
+            (f, t),
+        ).fetchall()
+    days = {}
+    for r in rows:
+        d = days.setdefault(r["spent_on"], {"date": r["spent_on"], "totalMinor": 0, "byCategory": {}})
+        d["byCategory"][r["category"]] = r["total"]
+        d["totalMinor"] += r["total"]
+    return {"from": f, "to": t, "days": list(days.values())}
+
+
+def stats_summary(q):
+    month = q.get("month") or date.today().strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise ApiError(400, "INVALID_MONTH", "month 必须是 YYYY-MM")
+    year, mon = int(month[:4]), int(month[5:])
+    days_in_month = (date(year + (mon == 12), mon % 12 + 1, 1) - date(year, mon, 1)).days
+    today = date.today()
+    # 当月按"已过去的天数"算日均，其余月份按整月天数
+    day_count = today.day if (today.year, today.month) == (year, mon) else days_in_month
+    with _lock:
+        rows = _conn.execute(
+            "SELECT category, SUM(amount_minor) AS total, COUNT(*) AS n FROM expense WHERE spent_on LIKE ? GROUP BY category",
+            (month + "-%",),
+        ).fetchall()
+        today_total = _conn.execute(
+            "SELECT COALESCE(SUM(amount_minor), 0) FROM expense WHERE spent_on = ?", (today.isoformat(),)
+        ).fetchone()[0]
+    total = sum(r["total"] for r in rows)
+    cats = [
+        {"category": r["category"], "totalMinor": r["total"], "count": r["n"], "percent": round(r["total"] * 100.0 / total, 1) if total else 0}
+        for r in sorted(rows, key=lambda r: -r["total"])
+    ]
+    return {
+        "month": month,
+        "currency": "MXN",
+        "totalMinor": total,
+        "count": sum(r["n"] for r in rows),
+        "dayCount": day_count,
+        "dailyAverageMinor": round(total / day_count) if day_count else 0,
+        "todayMinor": today_total,
+        "byCategory": cats,
+    }
+
+
+def export_csv(q):
+    month = q.get("month") or date.today().strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise ApiError(400, "INVALID_MONTH", "month 必须是 YYYY-MM")
+    with _lock:
+        rows = _conn.execute(
+            "SELECT e.*, (SELECT COUNT(*) FROM attachment a WHERE a.expense_id = e.id) AS n FROM expense e "
+            "WHERE spent_on LIKE ? ORDER BY spent_on, id",
+            (month + "-%",),
+        ).fetchall()
+
+    def cell(v):
+        s = "" if v is None else str(v)
+        if s[:1] in ("=", "+", "-", "@"):  # 防止表格软件把文本当公式执行
+            s = "'" + s
+        return '"' + s.replace('"', '""') + '"' if re.search(r'[",\r\n]', s) else s
+
+    lines = ["date,category,sub_category,amount_mxn,merchant,note,attachments"]
+    for r in rows:
+        lines.append(",".join([
+            r["spent_on"], r["category"], cell(r["sub_category"]), "%.2f" % (r["amount_minor"] / 100.0),
+            cell(r["merchant"]), cell(r["note"]), str(r["n"]),
+        ]))
+    return month, ("﻿" + "\r\n".join(lines) + "\r\n").encode("utf-8")
+
+
+# ---------- 小票识别 ----------
+_ocr_lock = threading.Lock()
+_ocr_build_error = None
+
+
+def ensure_ocr_tool():
+    """返回识别程序的命令行；需要时先编译 tools/ocr.swift（只在第一次或源码变更后）。"""
+    global _ocr_build_error
+    if OCR_CMD_OVERRIDE:
+        return shlex.split(OCR_CMD_OVERRIDE)
+    if sys.platform != "darwin":
+        raise ApiError(501, "OCR_UNAVAILABLE", "小票识别需要在 macOS 上运行")
+    with _ocr_lock:
+        if os.path.isfile(OCR_BIN) and os.path.getmtime(OCR_BIN) >= os.path.getmtime(OCR_SRC):
+            return [OCR_BIN]
+        if _ocr_build_error:
+            raise ApiError(501, "OCR_UNAVAILABLE", _ocr_build_error)
+        if shutil.which("xcrun"):
+            cmd = ["xcrun", "swiftc"]
+        elif shutil.which("swiftc"):
+            cmd = ["swiftc"]
+        else:
+            _ocr_build_error = "没有找到 Swift 编译器。请在终端运行 xcode-select --install 安装命令行工具后重启看板"
+            raise ApiError(501, "OCR_UNAVAILABLE", _ocr_build_error)
+        os.makedirs(os.path.dirname(OCR_BIN), exist_ok=True)
+        print("正在准备小票识别程序（只需一次，约半分钟）…", flush=True)
+        try:
+            res = subprocess.run(cmd + ["-O", OCR_SRC, "-o", OCR_BIN + ".tmp"],
+                                 capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            raise ApiError(503, "OCR_BUILD_TIMEOUT", "准备识别程序超时，请稍后重试")
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip().splitlines()
+            _ocr_build_error = "识别程序编译失败（可尝试运行 xcode-select --install 或更新命令行工具后重启看板）：" + \
+                " / ".join(detail[-3:])[:500]
+            print(_ocr_build_error, file=sys.stderr, flush=True)
+            raise ApiError(501, "OCR_UNAVAILABLE", _ocr_build_error)
+        os.replace(OCR_BIN + ".tmp", OCR_BIN)
+        print("小票识别程序已就绪。", flush=True)
+        return [OCR_BIN]
+
+
+def warm_up_ocr():
+    if OCR_CMD_OVERRIDE or sys.platform != "darwin":
+        return
+
+    def run():
+        try:
+            ensure_ocr_tool()
+        except ApiError:
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+
+def run_ocr(name, data):
+    if not data:
+        raise ApiError(400, "EMPTY_FILE", "文件是空的")
+    if len(data) > MAX_FILE:
+        raise ApiError(413, "FILE_TOO_LARGE", "单个文件不能超过 10MB")
+    mime = sniff_mime(data)
+    if mime is None:
+        raise ApiError(415, "UNSUPPORTED_TYPE", "只支持 png / jpg / pdf")
+    cmd = ensure_ocr_tool()
+    tmp_dir = os.path.join(DATA_DIR, "tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    fd, path = tempfile.mkstemp(suffix="." + EXT_BY_MIME[mime], dir=tmp_dir)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        try:
+            res = subprocess.run(cmd + [path], capture_output=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            raise ApiError(504, "OCR_TIMEOUT", "识别超时")
+        if res.returncode != 0:
+            msg = res.stderr.decode("utf-8", "replace").strip()[:300] or "识别程序异常退出"
+            raise ApiError(422, "OCR_FAILED", msg)
+        try:
+            out = json.loads(res.stdout.decode("utf-8"))
+        except ValueError:
+            raise ApiError(500, "OCR_FAILED", "识别程序输出无法解析")
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    text = out.get("text") or ""
+    result = extract_fields(text)
+    result.update({"source": out.get("source"), "text": text[:20000],
+                   "fileName": os.path.basename((name or "").replace("\\", "/"))[:200]})
+    return result
+
+
+# ---------- HTTP ----------
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ExpenseDashboard/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        if os.environ.get("EXPENSE_QUIET"):
+            return
+        sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
+
+    # -- 响应工具 --
+    def send_bytes(self, status, body, ctype, extra=None):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_json(self, status, obj):
+        self.send_bytes(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def send_error_json(self, status, code, message):
+        self.send_json(status, {"code": code, "message": message})
+
+    def read_body(self, limit):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ApiError(400, "BAD_REQUEST", "Content-Length 无效")
+        if length > limit:
+            self.close_connection = True
+            raise ApiError(413, "FILE_TOO_LARGE" if limit == MAX_FILE else "BODY_TOO_LARGE", "请求体过大（上限 %d MB）" % max(1, limit // 1048576))
+        return self.rfile.read(length) if length else b""
+
+    def read_json(self):
+        raw = self.read_body(MAX_JSON)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ApiError(400, "INVALID_JSON", "请求体不是有效的 JSON")
+
+    def check_local(self):
+        """只接受发往本机地址、且来自本页面的请求（防 DNS rebinding 和跨站请求）。"""
+        allowed = ("127.0.0.1:%d" % PORT, "localhost:%d" % PORT)
+        if self.headers.get("Host", "") not in allowed:
+            raise ApiError(403, "FORBIDDEN", "只允许通过 127.0.0.1 访问")
+        origin = self.headers.get("Origin")
+        if origin and origin not in tuple("http://" + a for a in allowed):
+            raise ApiError(403, "FORBIDDEN", "不允许跨站请求")
+        if self.command not in ("GET", "HEAD") and self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+            raise ApiError(403, "FORBIDDEN", "不允许跨站请求")
+
+    # -- 路由 --
+    def handle_any(self):
+        try:
+            self.check_local()
+            url = urlparse(self.path)
+            q = {k: v[-1] for k, v in parse_qs(url.query).items()}
+            path = url.path
+            if path.startswith("/api/"):
+                self.route_api(path, q)
+            elif self.command in ("GET", "HEAD"):
+                self.serve_static(path)
+            else:
+                raise ApiError(405, "METHOD_NOT_ALLOWED", "不支持的方法")
+        except ApiError as e:
+            self.send_error_json(e.status, e.code, e.message)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("内部错误: %r\n" % (e,))
+            try:
+                with _lock:
+                    _conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            self.send_error_json(500, "INTERNAL_ERROR", "服务器内部错误：%s" % e)
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = handle_any
+
+    def route_api(self, path, q):
+        m = self.command
+        if m == "HEAD":
+            m = "GET"
+        if path == "/api/health" and m == "GET":
+            return self.send_json(200, {"app": "expense-dashboard", "status": "ok"})
+        if path == "/api/expenses":
+            if m == "GET":
+                return self.send_json(200, list_expenses(q))
+            if m == "POST":
+                return self.send_json(201, create_expense(self.read_json()))
+        hit = re.fullmatch(r"/api/expenses/(\d+)", path)
+        if hit:
+            eid = int(hit.group(1))
+            if m == "GET":
+                return self.send_json(200, get_expense(eid))
+            if m == "PUT":
+                return self.send_json(200, update_expense(eid, self.read_json()))
+            if m == "DELETE":
+                delete_expense(eid)
+                return self.send_bytes(204, b"", "application/json")
+        hit = re.fullmatch(r"/api/expenses/(\d+)/attachments", path)
+        if hit and m == "POST":
+            data = self.read_body(MAX_FILE)
+            return self.send_json(201, add_attachment(int(hit.group(1)), q.get("name"), data))
+        hit = re.fullmatch(r"/api/attachments/(\d+)", path)
+        if hit:
+            aid = int(hit.group(1))
+            if m == "GET":
+                return self.serve_attachment(aid, q)
+            if m == "DELETE":
+                delete_attachment(aid)
+                return self.send_bytes(204, b"", "application/json")
+        if path == "/api/ocr" and m == "POST":
+            data = self.read_body(MAX_FILE)
+            return self.send_json(200, run_ocr(q.get("name"), data))
+        if path == "/api/stats/daily" and m == "GET":
+            return self.send_json(200, stats_daily(q))
+        if path == "/api/stats/summary" and m == "GET":
+            return self.send_json(200, stats_summary(q))
+        if path == "/api/export.csv" and m == "GET":
+            month, body = export_csv(q)
+            return self.send_bytes(200, body, "text/csv; charset=utf-8",
+                                   {"Content-Disposition": 'attachment; filename="expenses-%s.csv"' % month})
+        raise ApiError(404, "NOT_FOUND", "接口不存在：%s %s" % (self.command, path))
+
+    def serve_attachment(self, att_id, q):
+        row = get_attachment_row(att_id)
+        full = os.path.join(ATT_DIR, row["stored_path"])
+        try:
+            with open(full, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            raise ApiError(404, "FILE_MISSING", "附件文件已不在磁盘上")
+        disp = "attachment" if q.get("download") else "inline"
+        self.send_bytes(200, data, row["mime_type"], {
+            "Content-Disposition": "%s; filename*=UTF-8''%s" % (disp, quote(row["original_name"])),
+        })
+
+    def serve_static(self, path):
+        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        full = os.path.normpath(os.path.join(STATIC_DIR, rel))
+        if not full.startswith(os.path.normpath(STATIC_DIR) + os.sep) or not os.path.isfile(full):
+            raise ApiError(404, "NOT_FOUND", "页面不存在")
+        with open(full, "rb") as f:
+            data = f.read()
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype == "application/javascript":
+            ctype += "; charset=utf-8"
+        self.send_bytes(200, data, ctype)
+
+
+def main():
+    init_db()
+    try:
+        httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as err:
+        print("无法监听 %s:%d：%s\n可能看板已经在运行，或旧版看板窗口还没关闭。" % (HOST, PORT, err), file=sys.stderr)
+        sys.exit(1)
+    httpd.daemon_threads = True
+    warm_up_ocr()
+    print("消费看板已启动：http://%s:%d" % (HOST, PORT))
+    print("数据目录：%s" % DATA_DIR)
+    print("按 Ctrl+C 或关闭窗口即停止。")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止。")
+    finally:
+        httpd.server_close()
+        _conn.close()
+
+
+if __name__ == "__main__":
+    main()
