@@ -108,6 +108,17 @@
   .ocr summary { cursor: pointer; }
   .ocr pre { white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; margin: 6px 0 0;
     font: 11px/1.5 ui-monospace, Menlo, monospace; color: var(--text); }
+  .folio { margin-top: 8px; }
+  .folio .modes { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+  .folio .modes label { display: flex; gap: 6px; align-items: center; margin: 0; font-size: 12px; color: var(--text); cursor: pointer; }
+  .folio .modes input { width: auto; }
+  .folio table { font-size: 12px; margin-top: 6px; background: var(--panel); border-radius: 6px; }
+  .folio th, .folio td { padding: 4px 6px; }
+  .folio .flag { color: var(--danger); white-space: normal; font-size: 11px; margin-top: 2px; }
+  .folio input[type=checkbox] { width: auto; }
+  .folio .sum { font-weight: 600; }
+  .ok { color: #0f8a4b; }
+  input:disabled, select:disabled { opacity: .45; }
   input.autofill, select.autofill { outline: 2px solid var(--accent); outline-offset: -1px; background: var(--panel); }
 </style>
 </head>
@@ -414,7 +425,7 @@
   // ---------- form ----------
   function resetForm() {
     editingId = null; pendingFiles = []; removedAttIds = new Set();
-    touched.clear(); ocrToken++; clearAutofill(); showOcr(null);
+    touched.clear(); ocrToken++; clearAutofill(); setFolio(null); showOcr(null);
     $('form').reset();
     $('fDate').value = todayStr();
     $('formTitle').textContent = '记一笔';
@@ -513,6 +524,8 @@
     }
   }
   function applyOcr(f, r) {
+    if (r.folio && r.folio.items && r.folio.items.length >= 2) { showFolio(f, r); return; }
+    setFolio(null);
     const filled = [];
     if (fill('fDate', r.spentOn)) filled.push(`日期 ${r.spentOn}`);
     if (r.amountMinor != null && fill('fAmount', (r.amountMinor / 100).toFixed(2), true)) filled.push(`金额 ${money(r.amountMinor)}`);
@@ -546,6 +559,137 @@
       el('span', {}, `＋ ${f.name}（${sizeStr(f.size)}）`),
       el('button', { class: 'link danger', type: 'button', onclick: () => { pendingFiles.splice(i, 1); renderNewFiles(); } }, '移除'))));
   }
+
+  // ---------- 酒店账单：按晚拆分 / 合并 ----------
+  let folioState = null;   // { file, r, mode: 'split' | 'merge', checked: Set<index> }
+  const SPLIT_LOCK = ['fDate', 'fAmount', 'fCat', 'fSub'];
+  const mmdd = d => d.slice(5);
+  function setFolio(st) {
+    folioState = st;
+    const split = !!(st && st.mode === 'split');
+    SPLIT_LOCK.forEach(id => { $(id).disabled = split; });
+    updateSaveLabel();
+  }
+  function updateSaveLabel() {
+    if (editingId) return;
+    const n = folioState && folioState.mode === 'split' ? folioState.checked.size : 0;
+    $('btnSave').textContent = folioState && folioState.mode === 'split' ? `按晚保存 ${n} 条记录` : '保存';
+  }
+  function folioMergedNote(fo) {
+    const range = fo.firstDate === fo.lastDate ? mmdd(fo.firstDate) : `${mmdd(fo.firstDate)} 至 ${mmdd(fo.lastDate)}`;
+    const extra = fo.items.length - fo.nights;
+    return `酒店账单 ${range}，共 ${fo.nights} 晚${extra ? `（另含 ${extra} 项其他费用）` : ''}，含税 ${money(fo.taxMinor)}`;
+  }
+  function applyMerge(st) {
+    const fo = st.r.folio;
+    const force = (id, v) => { if (v == null || touched.has(id)) return; $(id).value = v; $(id).classList.add('autofill'); };
+    force('fDate', fo.lastDate);
+    force('fAmount', (fo.totalMinor / 100).toFixed(2));
+    force('fCat', 'HOTEL');
+    force('fSub', '住宿');
+    if (st.r.merchant) force('fMerchant', st.r.merchant);
+    if (!touched.has('fNote') && !$('fNote').value.trim()) $('fNote').value = folioMergedNote(fo);
+  }
+  function showFolio(f, r) {
+    const fo = r.folio;
+    const st = { file: f, r, mode: 'split', checked: new Set() };
+    // 防重复：当天已有同类记录的默认不勾选
+    const flags = fo.items.map((it, i) => {
+      const same = expenses.filter(e => e.spentOn === it.date && e.category === it.category);
+      if (!same.length) { st.checked.add(i); return ''; }
+      const dup = same.some(e => e.amountMinor === it.amountMinor);
+      return dup ? `疑似重复：当天已有同金额${CATS[it.category]}记录` : `当天已有${CATS[it.category]}记录 ${same.map(e => money(e.amountMinor)).join('、')}`;
+    });
+    if (r.merchant && !touched.has('fMerchant') && !$('fMerchant').value.trim()) { $('fMerchant').value = r.merchant; $('fMerchant').classList.add('autofill'); }
+
+    const extra = fo.items.length - fo.nights;
+    const head = el('div', {}, el('strong', {}, '识别为酒店账单'),
+      `：${fo.nights} 晚${extra ? ` + ${extra} 项其他费用` : ''}，合计 ${money(fo.totalMinor)}（含税 ${money(fo.taxMinor)}）`);
+    const check = fo.matchesStated
+      ? el('div', { class: 'ok' }, `✓ 与账单上的合计 ${money(fo.statedTotalMinor)} 一致`)
+      : el('div', { class: 'warn-text', style: 'color:var(--danger)' }, fo.statedTotalMinor
+          ? `⚠ 账单上的合计为 ${money(fo.statedTotalMinor)}，与明细相差 ${money(Math.abs(fo.statedTotalMinor - fo.totalMinor))}，请核对`
+          : '⚠ 账单上没找到合计金额，请核对明细');
+    const notes = [];
+    if (fo.taxAllocated) notes.push('税费已按金额比例分摊到每一项');
+    if (fo.arrival || fo.departure) notes.push(`入住 ${fo.arrival ? mmdd(fo.arrival) : '?'} · 离店 ${fo.departure ? mmdd(fo.departure) : '?'}`);
+    if (fo.departure && fo.departure > fo.lastDate) notes.push('这是中途账单，最终账单可能重复包含这些天');
+    if (flags.some(Boolean)) notes.push('当天已有记录的项默认不勾选');
+
+    const rows = fo.items.map((it, i) => {
+      const cb = el('input', { type: 'checkbox', 'aria-label': `保存 ${it.date}` });
+      cb.checked = st.checked.has(i);
+      cb.onchange = () => { cb.checked ? st.checked.add(i) : st.checked.delete(i); updateSaveLabel(); };
+      return el('tr', {},
+        el('td', {}, cb),
+        el('td', {}, mmdd(it.date)),
+        el('td', {}, el('span', { class: 'badge' }, catDot(it.category), it.description),
+          flags[i] ? el('div', { class: 'flag' }, flags[i]) : null),
+        el('td', { class: 'num' }, money(it.amountMinor)));
+    });
+    const table = el('div', { class: 'tablewrap' }, el('table', {},
+      el('thead', {}, el('tr', {}, el('th', {}, ''), el('th', {}, '日期'), el('th', {}, '项目'), el('th', { class: 'num' }, '含税金额'))),
+      el('tbody', {}, rows)));
+
+    const radio = (mode, text) => {
+      const inp = el('input', { type: 'radio', name: 'folioMode', value: mode });
+      inp.checked = st.mode === mode;
+      inp.onchange = () => {
+        st.mode = mode;
+        table.hidden = mode !== 'split';
+        if (mode === 'merge') applyMerge(st);
+        else if ($('fNote').value === folioMergedNote(fo)) $('fNote').value = '';   // 合并时自动写的备注不带到拆分记录里
+        setFolio(st);
+      };
+      return el('label', {}, inp, text);
+    };
+    const modes = el('div', { class: 'modes' },
+      radio('split', `按晚拆分成 ${fo.items.length} 条记录（推荐：每日统计更准确，凭证共用一份）`),
+      radio('merge', `合并为 1 条记录 ${money(fo.totalMinor)}，日期记为 ${fo.lastDate}`));
+    const ev = r.evidence || {};
+    const det = el('details', {}, el('summary', {}, '查看识别出的文字'), el('pre', {}, r.text || '（空）'));
+    showOcr(el('div', { class: 'folio' }, head, check, notes.length ? el('div', {}, notes.join('；')) : null,
+      modes, table, det), false);
+    setFolio(st);
+  }
+
+  async function saveFolio() {
+    const st = folioState;
+    const fo = st.r.folio;
+    const items = fo.items.filter((_, i) => st.checked.has(i));
+    if (!items.length) { $('formError').textContent = '请至少勾选一项'; return; }
+    const btn = $('btnSave');
+    btn.disabled = true;
+    const merchant = $('fMerchant').value.trim() || st.r.merchant || null;
+    const userNote = $('fNote').value.trim() === folioMergedNote(fo) ? '' : $('fNote').value.trim();
+    const ids = [], errs = [];
+    for (const it of items) {
+      try {
+        const saved = await api('/api/expenses', jsonOpts('POST', {
+          spentOn: it.date, amountMinor: it.amountMinor, currency: 'MXN', category: it.category,
+          subCategory: it.subCategory || null, merchant,
+          note: [`${it.description}${it.taxMinor ? `（含税 ${money(it.taxMinor)}）` : ''}`, userNote].filter(Boolean).join('；'),
+        }));
+        ids.push(saved.id);
+      } catch (err) { errs.push(`${it.date}：${err.message}`); }
+    }
+    if (ids.length) {
+      for (const file of pendingFiles) {
+        try {
+          const a = await uploadAtt(ids[0], file.name, file);
+          if (ids.length > 1) await api(`/api/attachments/${a.id}/link`, jsonOpts('POST', { expenseIds: ids.slice(1) }));
+        } catch (err) { errs.push(`${file.name}：${err.message}`); }
+      }
+    }
+    btn.disabled = false;
+    const lastMonth = items[items.length - 1].date.slice(0, 7);
+    resetForm();
+    if (lastMonth !== $('month').value) $('month').value = lastMonth;
+    await reload();
+    if (errs.length) $('formError').textContent = `已保存 ${ids.length} 条，以下未成功：${errs.join('；')}`;
+    toast(`已保存 ${ids.length} 条记录`);
+  }
+
   const drop = $('drop');
   drop.onclick = () => $('fFiles').click();
   drop.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); $('fFiles').click(); } };
@@ -556,6 +700,7 @@
 
   $('form').onsubmit = async ev => {
     ev.preventDefault();
+    if (folioState && folioState.mode === 'split' && !editingId) { await saveFolio(); return; }
     const amountMinor = Math.round(parseFloat($('fAmount').value) * 100);
     const spentOn = $('fDate').value;
     if (!spentOn) { $('formError').textContent = '请选择日期'; return; }

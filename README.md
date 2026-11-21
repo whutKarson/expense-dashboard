@@ -27,7 +27,7 @@ chmod +x ~/Documents/claude/expense-dashboard/start-dashboard.command
 | 文件 | 作用 |
 |---|---|
 | `server.py` | 后端：REST API + 静态页面，只监听 127.0.0.1 |
-| `ocr_extract.py` | 从识别文字中提取日期、金额、商家、类别 |
+| `ocr_extract.py` | 从识别文字中提取日期、金额、商家、类别；识别酒店账单逐晚明细 |
 | `tools/ocr.swift` | 调用 macOS 自带 Vision / PDFKit 识别小票；首次使用自动编译到 `tools/bin/ocr` |
 | `static/index.html` | 前端：录入、看板、明细、凭证预览 |
 | `start-dashboard.command` | 双击启动脚本 |
@@ -44,6 +44,15 @@ chmod +x ~/Documents/claude/expense-dashboard/start-dashboard.command
 - 第一次识别前程序会自动编译识别工具，需要约半分钟（启动看板后会在后台提前准备）
 - 如果提示"没有找到 Swift 编译器"或"编译失败"，在终端运行 `xcode-select --install`，装好后重启看板
 - 识别结果只是建议：标了"请特别留意"的字段务必核对，点「查看识别出的文字」可以看到原文
+
+### 酒店账单（多晚汇总）
+
+上传酒店的 folio / 账单明细时，会识别成逐晚明细：
+
+- 每晚房费 + 按金额比例分摊的税费（IVA、ISH 等），并与账单上的 Balance / Total 核对
+- 可选「按晚拆分」（默认，每晚一条记录，每日统计更准确，凭证文件只存一份）或「合并为 1 条」
+- 当天已经有同类记录的那一晚默认不勾选，避免中途账单和最终账单重复记账
+- 带日期的税费行（如 "IVA Hospedaje"）并入当晚；付款 / 押金行自动忽略；酒店内餐饮、停车等其他费用按各自类别记录
 
 ## 从旧版迁移
 

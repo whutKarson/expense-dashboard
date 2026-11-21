@@ -185,6 +185,15 @@ def attachment_json(row):
     }
 
 
+def remove_files_if_unused(paths):
+    """多条记录可以共用同一个凭证文件；只有没有任何附件行再引用它时才删除文件。调用时不要持有 _lock。"""
+    for p in set(paths):
+        with _lock:
+            still = _conn.execute("SELECT 1 FROM attachment WHERE stored_path = ? LIMIT 1", (p,)).fetchone()
+        if not still:
+            remove_file(p)
+
+
 def remove_file(stored_path):
     full = os.path.normpath(os.path.join(ATT_DIR, stored_path))
     if not full.startswith(os.path.normpath(ATT_DIR) + os.sep):
@@ -265,8 +274,7 @@ def delete_expense(expense_id):
         _conn.execute("DELETE FROM attachment WHERE expense_id = ?", (expense_id,))
         _conn.execute("DELETE FROM expense WHERE id = ?", (expense_id,))
         _conn.commit()
-    for p in paths:
-        remove_file(p)
+    remove_files_if_unused(paths)
 
 
 def add_attachment(expense_id, name, data):
@@ -316,7 +324,31 @@ def delete_attachment(att_id):
     with _lock:
         _conn.execute("DELETE FROM attachment WHERE id = ?", (att_id,))
         _conn.commit()
-    remove_file(row["stored_path"])
+    remove_files_if_unused([row["stored_path"]])
+
+
+def link_attachment(att_id, body):
+    """把已上传的凭证同时挂到其他记录上（同一个文件，不复制）。用于酒店账单按晚拆分。"""
+    ids = body.get("expenseIds") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not ids or len(ids) > 400 or \
+            not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+        raise ApiError(400, "INVALID_BODY", "expenseIds 必须是非空整数数组")
+    row = get_attachment_row(att_id)
+    out = []
+    with _lock:
+        for eid in dict.fromkeys(ids):
+            get_expense_row(eid)
+        for eid in dict.fromkeys(ids):
+            if eid == row["expense_id"]:
+                continue
+            cur = _conn.execute(
+                "INSERT INTO attachment (expense_id, original_name, stored_path, mime_type, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (eid, row["original_name"], row["stored_path"], row["mime_type"], row["size_bytes"], now_iso()),
+            )
+            out.append(cur.lastrowid)
+        _conn.commit()
+        rows = [_conn.execute("SELECT * FROM attachment WHERE id = ?", (i,)).fetchone() for i in out]
+    return [attachment_json(r) for r in rows]
 
 
 def stats_daily(q):
@@ -599,6 +631,9 @@ class Handler(BaseHTTPRequestHandler):
         if hit and m == "POST":
             data = self.read_body(MAX_FILE)
             return self.send_json(201, add_attachment(int(hit.group(1)), q.get("name"), data))
+        hit = re.fullmatch(r"/api/attachments/(\d+)/link", path)
+        if hit and m == "POST":
+            return self.send_json(201, link_attachment(int(hit.group(1)), self.read_json()))
         hit = re.fullmatch(r"/api/attachments/(\d+)", path)
         if hit:
             aid = int(hit.group(1))

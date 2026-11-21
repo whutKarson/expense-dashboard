@@ -28,6 +28,7 @@ TOTAL_KW = [
     "总计", "合计", "总额", "总金额", "总价", "实付", "实收", "应付", "支付金额", "付款金额",
     "total a pagar", "importe total", "monto total", "total pagado", "total mxn", "grand total",
     "amount charged", "amount paid", "total", "pagaste", "cobro total", "importe a pagar",
+    "balance due", "total charges", "total cargos", "saldo a pagar",
 ]
 WEAK_TOTAL_KW = ["importe", "monto", "amount", "金额"]
 NEG_KW = [
@@ -44,6 +45,7 @@ INCLUDED_PHRASES = ["含税", "含消费税", "税后", "价税合计", "iva inc
 
 def _has(line, words):
     low = line.lower()
+    low = low + " " + re.sub(r"(?<=\b[a-z])\.(?=[a-z]\b)|(?<=\b[a-z])\.(?=\s|$)", "", low)   # I.V.A. -> iva
     if words is NEG_KW:
         for p in INCLUDED_PHRASES:            # "总计（含税）" 不算税费行
             low = low.replace(p, " ")
@@ -235,6 +237,22 @@ MEAL_KW = ["restaurante", "restaurant", "mesero", "comensal", "propina sugerida"
            "café", "cafe", "coffee", "starbucks", "餐厅", "餐饮", "堂食", "外卖", "菜品"]
 
 
+def _hotel_name(lines, brand):
+    """在含品牌的行里截出酒店名，例如 "Marriott Toluca Airport, 20-11-26, 05:16 PM" -> "Marriott Toluca Airport"。"""
+    best = None
+    for line in lines:
+        low = line.lower()
+        k = low.find(brand)
+        if k < 0 or "www." in low or "@" in low:
+            continue
+        # 从品牌所在位置往前找到这一段的开头，往后截到逗号 / 数字 / 句号 / 多个空格为止
+        seg_start = max(line.rfind("  ", 0, k), line.rfind(",", 0, k), line.rfind(".", 0, k))
+        name = re.split(r",|\.\s|\s{2,}|\d|#|\|", line[seg_start + 1:].strip())[0].strip(" -:")
+        if 3 <= len(name) <= 50 and (best is None or len(name) > len(best)):
+            best = name
+    return best or brand.title()
+
+
 def extract_merchant(text, lines):
     low = text.lower()
     if "uber eats" in low or "ubereats" in low:
@@ -246,7 +264,7 @@ def extract_merchant(text, lines):
             return label, "TRANSPORT", label
     for brand in HOTEL_BRANDS:
         if brand in low:
-            return brand.title(), "HOTEL", None
+            return _hotel_name(lines, brand), "HOTEL", None
     if _has(low, HOTEL_KW):
         for line in lines:
             if "hotel" in line.lower() and 3 < len(line.strip()) <= 50:
@@ -257,11 +275,201 @@ def extract_merchant(text, lines):
     return None, None, None
 
 
+# ---------- 酒店账单（folio）明细 ----------
+_FOLIO_DATE = r"(?:\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[- ](?:" + _MON + r")[- ]\d{2,4})"
+_AMT = r"-?\(?\$?\s?\d{1,3}(?:[,，]\d{3})*(?:\.\d{2})\)?|-?\(?\$?\s?\d+\.\d{2}\)?"
+FOLIO_ROW_RE = re.compile(
+    r"^\s*(?P<date>" + _FOLIO_DATE + r")\s+(?P<desc>.*?[^\d\s,.$-].*?)\s+(?P<a1>" + _AMT + r")(?:\s+(?P<a2>" + _AMT + r"))?\s*$",
+    re.I,
+)
+LODGING_KW = ["hospedaje", "habitación", "habitacion", "alojamiento", "room", "lodging", "accommodation",
+              "tarifa", "renta", "noche", "night", "房费", "住宿", "客房"]
+FOLIO_MEAL_KW = ["restaurante", "restaurant", "bar", "alimentos", "bebidas", "room service", "servicio a cuarto",
+                 "servicio a habitación", "desayuno", "comida", "cena", "minibar", "food", "beverage", "breakfast",
+                 "餐", "早餐"]
+FOLIO_TRANSPORT_KW = ["estacionamiento", "parking", "transporte", "traslado", "shuttle", "taxi", "停车"]
+PAYMENT_KW = ["pago", "payment", "visa", "master", "amex", "american express", "efectivo", "cash", "depósito",
+              "deposito", "deposit", "anticipo", "abono", "tarjeta", "card", "transfer", "paid", "付款", "预付"]
+TAX_RE = re.compile(r"\b(?:iva|ish|vat|tax|taxes|impuestos?|hospedaje tax)\b|i\.v\.a|i\.s\.h|税", re.I)
+STATED_TOTAL_RE = re.compile(r"\b(?:balance|total|importe total|total a pagar|saldo a pagar|grand total)\b", re.I)
+ARRIVAL_RE = re.compile(r"(?:arrival|llegada|check[- ]?in|entrada)[^\d]{0,20}(" + _FOLIO_DATE + r")", re.I)
+DEPARTURE_RE = re.compile(r"(?:departure|salida|check[- ]?out)[^\d]{0,20}(" + _FOLIO_DATE + r")", re.I)
+
+
+def _amt_minor(tok):
+    if not tok:
+        return None
+    neg = tok.strip().startswith("-") or tok.strip().startswith("(")
+    v = _to_minor(re.sub(r"[^\d.,，]", "", tok))
+    if v is None:
+        return None
+    return -v if neg else v
+
+
+def _parse_folio_date(raw, order):
+    raw = raw.strip()
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", raw)
+    try:
+        if m:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        m = re.fullmatch(r"(\d{1,2})[- ](" + _MON + r")[- ](\d{2,4})", raw, re.I)
+        if m:
+            y = int(m.group(3))
+            return date(y + 2000 if y < 100 else y, MONTHS[m.group(2).lower()], int(m.group(1)))
+        a, b, y = [int(x) for x in re.split(r"[-/.]", raw)]
+        y = y + 2000 if y < 100 else y
+        d, mo = (a, b) if order == "dmy" else (b, a)
+        return date(y, mo, d)
+    except (ValueError, KeyError):
+        return None
+
+
+def _date_order(raws, today):
+    """同一张账单里日期格式一致：有第一位 >12 的就是 日-月，有第二位 >12 的就是 月-日；
+    都 ≤12 时两种读法都试，选日期跨度最小、且不在未来的那种（同分时按墨西哥习惯 日-月）。"""
+    for r in raws:
+        parts = re.split(r"[-/.]", r)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and len(parts[0]) <= 2:
+            if int(parts[0]) > 12:
+                return "dmy"
+            if int(parts[1]) > 12:
+                return "mdy"
+
+    def cost(order):
+        ds = [d for d in (_parse_folio_date(r, order) for r in raws) if d]
+        if not ds:
+            return (1, 0, 0)
+        future = sum(1 for d in ds if d > today + timedelta(days=60))
+        return (future, (max(ds) - min(ds)).days, abs((today - max(ds)).days))
+    return "mdy" if cost("mdy") < cost("dmy") else "dmy"
+
+
+def _allocate(total, weights):
+    """按权重把 total 分给每一项，四舍五入后用最大余数法保证合计不差一分。"""
+    wsum = sum(weights)
+    if not wsum or not total:
+        return [0] * len(weights)
+    raw = [total * w / wsum for w in weights]
+    out = [int(x) for x in raw]
+    rest = total - sum(out)
+    order = sorted(range(len(raw)), key=lambda i: raw[i] - out[i], reverse=True)
+    for i in order[:rest]:
+        out[i] += 1
+    return out
+
+
+def _folio_category(desc):
+    if _has(desc, LODGING_KW):
+        return "HOTEL", "住宿"
+    if _has(desc, FOLIO_MEAL_KW):
+        return "MEAL", None
+    if _has(desc, FOLIO_TRANSPORT_KW):
+        return "TRANSPORT", None
+    return "OTHER", None
+
+
+def extract_folio(lines, today=None):
+    """识别酒店账单明细。不是账单（少于 2 条住宿明细）时返回 None。"""
+    rows = []
+    for line in lines:
+        m = FOLIO_ROW_RE.match(line)
+        if m:
+            rows.append(m)
+    if not rows:
+        return None
+    today = today or date.today()
+    order = _date_order([m.group("date") for m in rows], today)
+    items, dated_tax = [], 0
+    for m in rows:
+        desc = re.sub(r"\s{2,}", " ", m.group("desc")).strip()
+        d = _parse_folio_date(m.group("date"), order)
+        a1, a2 = _amt_minor(m.group("a1")), _amt_minor(m.group("a2"))
+        if d is None or a1 is None:
+            continue
+        if _has(desc, PAYMENT_KW) or (a2 is not None and a1 == 0):
+            continue                                   # 付款 / 押金 / 贷方，不是消费
+        charge = a1
+        if TAX_RE.search(desc):
+            # 带日期的税费行：并入同一天的上一条消费
+            target = next((it for it in reversed(items) if it["date"] == d), None)
+            if target is not None:
+                target["taxMinor"] += charge
+                dated_tax += charge
+                continue
+        cat, sub = _folio_category(desc)
+        items.append({"date": d, "description": desc, "category": cat, "subCategory": sub,
+                      "baseMinor": charge, "taxMinor": 0})
+    if sum(1 for it in items if it["category"] == "HOTEL") < 2:
+        return None
+
+    # 无日期的税费行（I.V.A. 16% 2,013.55 / I.S.H. 4% 390.25）按金额比例分摊到每一项
+    undated_tax, tax_lines, stated, subtotal_stated = 0, [], None, None
+    for line in lines:
+        if FOLIO_ROW_RE.match(line):
+            continue
+        toks = [t for t in _money_tokens(line) if not t["neg"]]
+        if not toks:
+            continue
+        low = line.lower()
+        if re.search(r"sub\s*-?total|小计", low):
+            subtotal_stated = toks[0]["minor"]
+        elif TAX_RE.search(line):
+            tax_lines.append((("total" in low or "合计" in low), toks[0]["minor"]))
+        elif STATED_TOTAL_RE.search(line) or _has(line, ["总计", "合计", "应付"]):
+            v = toks[0]["minor"]
+            if v > 0 and (stated is None or v > stated):
+                stated = v
+    if not dated_tax and tax_lines:
+        totals = [v for is_total, v in tax_lines if is_total]
+        undated_tax = max(totals) if totals else sum(v for _, v in tax_lines)
+    shares = _allocate(undated_tax, [it["baseMinor"] for it in items])
+    for it, sh in zip(items, shares):
+        it["taxMinor"] += sh
+        it["amountMinor"] = it["baseMinor"] + it["taxMinor"]
+
+    base = sum(it["baseMinor"] for it in items)
+    total = sum(it["amountMinor"] for it in items)
+    arrival = departure = None
+    text = "\n".join(lines)
+    am, dm = ARRIVAL_RE.search(text), DEPARTURE_RE.search(text)
+    if am:
+        arrival = _parse_folio_date(am.group(1), order)
+    if dm:
+        departure = _parse_folio_date(dm.group(1), order)
+    items.sort(key=lambda it: it["date"])
+    for it in items:
+        it["date"] = it["date"].isoformat()
+    return {
+        "items": items,
+        "nights": sum(1 for it in items if it["category"] == "HOTEL"),
+        "baseMinor": base,
+        "taxMinor": total - base,
+        "totalMinor": total,
+        "statedTotalMinor": stated,
+        "statedSubtotalMinor": subtotal_stated,
+        "matchesStated": stated is not None and abs(stated - total) <= 100,
+        "taxAllocated": undated_tax > 0,
+        "arrival": arrival.isoformat() if arrival else None,
+        "departure": departure.isoformat() if departure else None,
+        "firstDate": items[0]["date"],
+        "lastDate": items[-1]["date"],
+    }
+
+
 def extract_fields(text, today=None):
     lines = [l for l in (text or "").replace("\r", "").split("\n") if l.strip()]
     amount, amount_line, amount_conf = extract_amount(lines)
     spent_on, date_line, date_conf = extract_date(lines, today)
     merchant, category, sub = extract_merchant(text or "", lines)
+    folio = extract_folio(lines, today)
+    if folio:
+        # 账单：合计用明细加税费算出的金额（并与账单上的 Balance/Total 核对），日期取最后一晚
+        amount = folio["totalMinor"]
+        amount_conf = "high" if folio["matchesStated"] else "low"
+        amount_line = "明细 %d 项 + 税费，合计" % len(folio["items"])
+        spent_on, date_conf = folio["lastDate"], "high"
+        date_line = "账单最后一项的日期"
+        category, sub = "HOTEL", "住宿"
     return {
         "spentOn": spent_on,
         "amountMinor": amount,
@@ -270,4 +478,5 @@ def extract_fields(text, today=None):
         "subCategory": sub,
         "evidence": {"amountLine": amount_line, "dateLine": date_line},
         "confidence": {"amount": amount_conf, "date": date_conf},
+        "folio": folio,
     }
