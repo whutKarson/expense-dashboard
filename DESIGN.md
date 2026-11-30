@@ -99,6 +99,14 @@ data/expenses.db       data/attachments/2026/11/<uuid>.pdf
 | POST | `/api/expenses/{id}/attachments` | 给已有记录追加附件 |
 | GET | `/api/attachments/{id}` | 预览或下载 |
 | DELETE | `/api/attachments/{id}` | 删除单个附件 |
+| POST | `/api/attachments/{id}/link` | 把同一凭证挂到其他记录（账单拆分用） |
+| POST | `/api/ocr?name=` | 识别小票 / 酒店账单 |
+| GET | `/api/export.csv?template=&month=` 或 `&from=&to=`，可加 `&category=` | 按模板导出 CSV（不传 template 即内置默认模板，与旧版格式相同） |
+| POST | `/api/export/preview` | 预览导出结果（body 可传已保存的 `template`，或未保存的 `config`） |
+| GET | `/api/export/meta` | 模板编辑器的可选字段与格式清单 |
+| GET / POST | `/api/export-templates` | 列出（含内置）/ 新建导出模板 |
+| POST | `/api/attachments/{id}/reveal` | 在 Finder 中显示凭证文件（macOS） |
+| GET / PUT / DELETE | `/api/export-templates/{id}` | 查看 / 修改 / 删除自定义模板（内置模板不可改） |
 | GET | `/api/stats/daily?from=&to=` | 每日各类别合计 |
 | GET | `/api/stats/summary?month=YYYY-MM` | 月度总额、类别占比、日均 |
 
@@ -165,11 +173,46 @@ expense-dashboard/
 | 前端规则 | 只在新建记录时识别；只填用户未改动的字段；把握不大时提示核对 |
 | 不做 | 识别结果不入库；不联网；不支持 macOS 以外系统 |
 
+**酒店账单（folio）**：识别出 ≥2 条带日期的住宿明细时，返回 `folio` 字段（逐项日期、描述、类别、`baseMinor`、`taxMinor`、`amountMinor`，以及合计、账单上的合计、是否一致、入住/离店日期）。
+
+- 税费：带日期的税费行并入当天上一条消费；无日期的税费行（含"total"的取总额，否则求和）用最大余数法按金额比例分摊，保证合计分毫不差
+- 日期格式：同一账单格式一致；有 >12 的位确定日/月顺序，否则两种读法取日期跨度最小者
+- 前端：默认按晚拆分，每项一条记录；凭证上传一次后用 `POST /api/attachments/{id}/link`（body `{"expenseIds": [...]}`）挂到其余记录，共用同一文件；删除时仅在无任何附件行引用时才删文件
+- 防重复：当天已有同类别记录的项默认不勾选，同金额标记"疑似重复"
+
+## 8.2 周末标记与 CSV 导出模板（2026-11-29 加入）
+
+**周末**：前端按本地日期计算星期，周六、周日行浅红高亮；每日图周末加底色、横轴红字；提供「仅工作日 / 仅周末」筛选并分别合计。
+
+**导出模板**：新表 `export_template(id, name UNIQUE, config JSON, created_at, updated_at)`，生成逻辑在 `exporter.py`。
+
+| 配置项 | 取值 |
+|---|---|
+| `columns` | 有序列表，每项 `{field, header[, value]}`；field 可选 date、weekday、day_type、category、sub_category、merchant、amount、amount_minor、currency、note、attachment_count、attachment_names、id、created_at、constant（固定值）、blank（空列） |
+| `dateFormat` | YYYY-MM-DD / DD/MM/YYYY / MM/DD/YYYY / YYYY/MM/DD / DD-MM-YYYY / DD.MM.YYYY / MMM D, YYYY / DD-MMM-YYYY |
+| `language` | zh / en / es / code，决定类别、星期、工作日/周末、合计行的文字 |
+| `amountFormat` | plain 1234.56 / thousands 1,234.56 / comma 1234,56 / currency $1,234.56 |
+| `delimiter` | `,` / `;` / `tab` |
+| `dayFilter` / `sort` | all、weekday、weekend / asc、desc |
+| `header` / `totalRow` / `bom` | 是否输出表头行 / 合计行 / UTF-8 BOM |
+
+- 文本类单元格以 `= + - @` 开头时加 `'`，防止表格软件执行公式
+- 前端可导入公司 CSV 模板的表头，按关键词（中 / 西 / 英）自动匹配字段，并按示例行推断日期与金额格式
+- 表头语言按整词计分判断（英 / 西 / 中），英文表头默认 MM/DD/YYYY、1,234.56、英文类别名；内置「Expense report (English)」模板
+
+## 8.3 凭证文件命名（2026-11-29 加入）
+
+- 路径：`data/attachments/<消费年>/<消费月>/<日期>_<类别>_<商家或子类别>_<金额>.<ext>`；多条记录共用时日期写成 `首日~末日`、金额为合计、类别不一致时为 `Mixed`；重名加 `_2`、`_3`
+- 商家名只保留文字、数字、`-`、`&`，空白转 `-`，最长 40 字符，且最终路径必须位于 `data/attachments/` 内
+- 触发时机：上传、共用（link）、修改记录、删除记录或附件（剩余引用重新计算）、启动时整理旧文件
+- 一致性：先 `rename` 文件再更新数据库；写库失败则把文件改回原名；旧目录变空时删除
+- `original_name` 仍保存上传时的文件名，前端显示为"原文件名"；下载使用新文件名
+
 ## 9. 风险与注意点
 
 - **SQLite 并发写**：单用户本地使用足够；连接池大小设为 1，避免 `database is locked`。
 - **附件与记录一致性**：先落盘再写库；写库失败时删除已落盘文件。
-- **上传安全**：按文件内容校验类型，不信任扩展名；存储文件名用 UUID，不使用用户提供的文件名拼路径。
+- **上传安全**：按文件内容校验类型，不信任扩展名；存储文件名由记录字段生成（商家名经过严格清洗），从不使用上传时的文件名拼路径。
 - **备份**：停止应用后复制整个 `data/` 目录。
 
 ## 10. 后续扩展（v2 候选）
@@ -185,3 +228,7 @@ expense-dashboard/
 | 2026-11-15 | 初稿；确定 v1 只支持 MXN |
 | 2026-11-15 | 先落地"快速可用版"：后端用 Python 标准库单文件 `server.py`（无需安装依赖），数据模型、目录约定与本设计一致；API 一致，仅附件改为原始字节上传（`POST /api/expenses/{id}/attachments?name=`），并增加 `/api/export.csv`、`/api/health`。Spring Boot 版留作后续学习项目重写，可直接复用 `data/` 与 `static/`。 |
 | 2026-11-20 | 加入小票识别：`/api/ocr`、`tools/ocr.swift`、`ocr_extract.py`，前端上传凭证后自动预填 |
+| 2026-11-20 | 酒店账单优化：识别逐晚明细并分摊税费、与账单合计核对；支持按晚拆分保存、多条记录共用凭证、重复检测 |
+| 2026-11-29 | 周末标记（高亮、图表、筛选、合计）；CSV 导出模板（自定义列与格式、导入公司模板表头、预览、内置默认模板兼容旧格式） |
+| 2026-11-29 | 英文报销模板支持：英文表头识别、MMM D, YYYY / DD-MMM-YYYY 日期、1,234.56 金额格式、内置英文模板 |
+| 2026-11-29 | 凭证文件按「日期_类别_商家_金额」重命名并按消费年月归档；记录变更自动重命名；启动时整理旧文件；在 Finder 中显示 |

@@ -22,11 +22,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 import uuid
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
+import exporter
 from ocr_extract import extract_fields
 
 HOST = "127.0.0.1"
@@ -42,6 +44,8 @@ OCR_BIN = os.path.join(TOOLS_DIR, "bin", "ocr")
 OCR_CMD_OVERRIDE = os.environ.get("EXPENSE_OCR_CMD")   # 测试用：替换识别程序
 
 CATEGORIES = ("HOTEL", "MEAL", "TRANSPORT", "OTHER")
+# 凭证文件命名用的类别文字；想用中文可改成 {"HOTEL": "酒店", "MEAL": "餐饮", "TRANSPORT": "交通", "OTHER": "其他"}
+FILE_CATEGORY_LABEL = {"HOTEL": "Hotel", "MEAL": "Meal", "TRANSPORT": "Transport", "OTHER": "Other"}
 MAX_FILE = 10 * 1024 * 1024
 MAX_JSON = 1024 * 1024
 EXT_BY_MIME = {"image/png": "png", "image/jpeg": "jpg", "application/pdf": "pdf"}
@@ -70,6 +74,13 @@ CREATE TABLE IF NOT EXISTS attachment (
   created_at    TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_attachment_expense ON attachment (expense_id);
+CREATE TABLE IF NOT EXISTS export_template (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  name          TEXT    NOT NULL UNIQUE,
+  config        TEXT    NOT NULL,              -- JSON，见 exporter.py
+  created_at    TEXT    NOT NULL,
+  updated_at    TEXT    NOT NULL
+);
 """
 
 _lock = threading.Lock()
@@ -178,6 +189,7 @@ def attachment_json(row):
         "id": row["id"],
         "expenseId": row["expense_id"],
         "originalName": row["original_name"],
+        "fileName": os.path.basename(row["stored_path"]),
         "mimeType": row["mime_type"],
         "sizeBytes": row["size_bytes"],
         "createdAt": row["created_at"],
@@ -204,6 +216,108 @@ def remove_file(stored_path):
         pass
     except OSError as err:
         print("警告：附件文件删除失败 %s: %s" % (full, err), file=sys.stderr)
+
+
+# ---------- 凭证文件命名 ----------
+# 文件按消费日期归档并重命名，例如：
+#   data/attachments/2026/11/2026-11-20_Transport_Uber_125.53.pdf
+#   data/attachments/2026/11/2026-11-13~11-19_Hotel_Courtyard-by-Marriott-Toluca-Airport_14988.40.pdf （多条记录共用）
+# 同名时追加 _2、_3。记录的日期、类别、商家、金额改动后会自动重命名；数据库只存相对路径。
+def _name_part(text, limit=40):
+    """把商家名等转成安全的文件名片段：只保留文字、数字、- 和 &，空白变成 -。"""
+    s = unicodedata.normalize("NFC", text or "")
+    s = re.sub(r"[^\w\s&-]", " ", s)                 # \w 支持中文和带重音字母
+    s = re.sub(r"[\s_]+", "-", s.strip())
+    s = re.sub(r"-{2,}", "-", s).strip("-.")
+    return s[:limit].rstrip("-.")
+
+
+def _desired_location(stored_path):
+    """根据引用这个文件的所有记录，算出 (相对目录, 文件名主干)；没有记录引用时返回 None。调用方持有 _lock。"""
+    rows = _conn.execute(
+        "SELECT e.spent_on, e.category, e.merchant, e.sub_category, e.amount_minor FROM attachment a "
+        "JOIN expense e ON e.id = a.expense_id WHERE a.stored_path = ? ORDER BY e.spent_on, e.id", (stored_path,)).fetchall()
+    if not rows:
+        return None
+    first, last = rows[0]["spent_on"], rows[-1]["spent_on"]
+    if first == last:
+        date_part = first
+    else:
+        date_part = "%s~%s" % (first, last[5:] if last[:4] == first[:4] else last)
+    cats = {r["category"] for r in rows}
+    cat = FILE_CATEGORY_LABEL.get(cats.pop(), "Other") if len(cats) == 1 else "Mixed"
+    who = next((r["merchant"] for r in rows if r["merchant"]), None) or next((r["sub_category"] for r in rows if r["sub_category"]), "")
+    amount = "%.2f" % (sum(r["amount_minor"] for r in rows) / 100.0)
+    base = "_".join(p for p in (date_part, cat, _name_part(who), amount) if p)
+    return "%s/%s" % (first[:4], first[5:7]), base
+
+
+def organize_file(stored_path):
+    """把一个凭证文件移动 / 重命名到规范位置，并更新所有引用它的附件行。返回新的相对路径。"""
+    with _lock:
+        loc = _desired_location(stored_path)
+        if loc is None:
+            return stored_path
+        rel_dir, base = loc
+        ext = os.path.splitext(stored_path)[1].lower()
+        cur_dir, cur_name = os.path.split(stored_path)
+        cur_stem = os.path.splitext(cur_name)[0]
+        if cur_dir == rel_dir and re.fullmatch(re.escape(base) + r"(_\d+)?", cur_stem):
+            return stored_path                       # 已经是规范名称
+        root = os.path.normpath(ATT_DIR)
+        src = os.path.normpath(os.path.join(root, stored_path))
+        if not os.path.isfile(src):
+            return stored_path
+        n = 1
+        while True:
+            name = base + ("" if n == 1 else "_%d" % n) + ext
+            rel = "%s/%s" % (rel_dir, name)
+            dst = os.path.normpath(os.path.join(root, rel))
+            taken = os.path.exists(dst) or _conn.execute(
+                "SELECT 1 FROM attachment WHERE stored_path = ? LIMIT 1", (rel,)).fetchone()
+            if not taken:
+                break
+            n += 1
+        if not dst.startswith(root + os.sep):
+            return stored_path
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.rename(src, dst)
+        try:
+            _conn.execute("UPDATE attachment SET stored_path = ? WHERE stored_path = ?", (rel, stored_path))
+            _conn.commit()
+        except Exception:
+            _conn.rollback()
+            os.rename(dst, src)                      # 写库失败：文件改回原名
+            raise
+        old_dir = os.path.dirname(src)
+        while old_dir != root and old_dir.startswith(root + os.sep):   # 清理变空的旧月份目录
+            try:
+                os.rmdir(old_dir)
+            except OSError:
+                break
+            old_dir = os.path.dirname(old_dir)
+        return rel
+
+
+def organize_files(paths):
+    for p in dict.fromkeys(paths):
+        try:
+            organize_file(p)
+        except OSError as err:
+            print("警告：凭证文件重命名失败 %s: %s" % (p, err), file=sys.stderr)
+
+
+def organize_all():
+    """启动时把旧的随机文件名（uuid）整理成规范名称。"""
+    with _lock:
+        paths = [r[0] for r in _conn.execute("SELECT DISTINCT stored_path FROM attachment")]
+    before = set(paths)
+    organize_files(paths)
+    with _lock:
+        after = {r[0] for r in _conn.execute("SELECT DISTINCT stored_path FROM attachment")}
+    changed = len(after - before)
+    if changed:
+        print("已按日期 / 类别整理 %d 个凭证文件。" % changed)
 
 
 # ---------- 业务 ----------
@@ -264,6 +378,8 @@ def update_expense(expense_id, body):
             (v["spent_on"], v["category"], v["sub_category"], v["amount_minor"], v["currency"], v["merchant"], v["note"], expense_id),
         )
         _conn.commit()
+        paths = [r[0] for r in _conn.execute("SELECT stored_path FROM attachment WHERE expense_id = ?", (expense_id,))]
+    organize_files(paths)          # 日期 / 类别 / 商家 / 金额变了，凭证文件名跟着改
     return get_expense(expense_id)
 
 
@@ -275,6 +391,7 @@ def delete_expense(expense_id):
         _conn.execute("DELETE FROM expense WHERE id = ?", (expense_id,))
         _conn.commit()
     remove_files_if_unused(paths)
+    organize_files(paths)          # 仍被其他记录共用的文件，按剩下的记录重新命名
 
 
 def add_attachment(expense_id, name, data):
@@ -302,13 +419,14 @@ def add_attachment(expense_id, name, data):
                 (expense_id, name, rel, mime, len(data), now_iso()),
             )
             _conn.commit()
-            row = _conn.execute("SELECT * FROM attachment WHERE id = ?", (cur.lastrowid,)).fetchone()
+            att_id = cur.lastrowid
     except Exception:
         with _lock:
             _conn.rollback()
         remove_file(rel)
         raise
-    return attachment_json(row)
+    organize_files([rel])
+    return attachment_json(get_attachment_row(att_id))
 
 
 def get_attachment_row(att_id):
@@ -325,6 +443,19 @@ def delete_attachment(att_id):
         _conn.execute("DELETE FROM attachment WHERE id = ?", (att_id,))
         _conn.commit()
     remove_files_if_unused([row["stored_path"]])
+    organize_files([row["stored_path"]])
+
+
+def reveal_attachment(att_id):
+    """在 Finder 中显示凭证文件（仅 macOS）。"""
+    row = get_attachment_row(att_id)
+    full = os.path.normpath(os.path.join(ATT_DIR, row["stored_path"]))
+    if not full.startswith(os.path.normpath(ATT_DIR) + os.sep) or not os.path.isfile(full):
+        raise ApiError(404, "FILE_MISSING", "附件文件已不在磁盘上")
+    if sys.platform != "darwin":
+        raise ApiError(501, "UNSUPPORTED", "只有 macOS 支持在 Finder 中显示")
+    subprocess.run(["open", "-R", full], timeout=10)
+    return {"path": full}
 
 
 def link_attachment(att_id, body):
@@ -347,6 +478,8 @@ def link_attachment(att_id, body):
             )
             out.append(cur.lastrowid)
         _conn.commit()
+    organize_files([row["stored_path"]])     # 共用后按日期范围重新命名
+    with _lock:
         rows = [_conn.execute("SELECT * FROM attachment WHERE id = ?", (i,)).fetchone() for i in out]
     return [attachment_json(r) for r in rows]
 
@@ -403,30 +536,135 @@ def stats_summary(q):
     }
 
 
-def export_csv(q):
-    month = q.get("month") or date.today().strftime("%Y-%m")
-    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
-        raise ApiError(400, "INVALID_MONTH", "month 必须是 YYYY-MM")
+# ---------- CSV 导出（模板） ----------
+def template_json(row):
+    return {"id": row["id"], "name": row["name"], "builtin": False, "config": json.loads(row["config"]),
+            "updatedAt": row["updated_at"]}
+
+
+def list_templates():
+    with _lock:
+        rows = _conn.execute("SELECT * FROM export_template ORDER BY name COLLATE NOCASE").fetchall()
+    return exporter.BUILTIN_TEMPLATES + [template_json(r) for r in rows]
+
+
+def get_template(tid):
+    for t in exporter.BUILTIN_TEMPLATES:
+        if str(t["id"]) == str(tid):
+            return t
+    if not re.fullmatch(r"\d+", str(tid)):
+        raise ApiError(404, "NOT_FOUND", "导出模板不存在")
+    with _lock:
+        row = _conn.execute("SELECT * FROM export_template WHERE id = ?", (int(tid),)).fetchone()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "导出模板 %s 不存在" % tid)
+    return template_json(row)
+
+
+def _validate_template_body(body):
+    if not isinstance(body, dict):
+        raise ApiError(400, "INVALID_BODY", "请求体必须是 JSON 对象")
+    name = clean_text(body.get("name"), "name", 60)
+    if not name:
+        raise ApiError(400, "INVALID_FIELD", "请填写模板名称")
+    if any(name == t["name"] for t in exporter.BUILTIN_TEMPLATES):
+        raise ApiError(409, "DUPLICATE_NAME", "不能和内置模板同名")
+    try:
+        cfg = exporter.validate_config(body.get("config"))
+    except ValueError as e:
+        raise ApiError(400, "INVALID_TEMPLATE", str(e))
+    return name, cfg
+
+
+def save_template(tid, body):
+    name, cfg = _validate_template_body(body)
+    now = now_iso()
+    try:
+        with _lock:
+            if tid is None:
+                cur = _conn.execute("INSERT INTO export_template (name, config, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                                    (name, json.dumps(cfg, ensure_ascii=False), now, now))
+                tid = cur.lastrowid
+            else:
+                cur = _conn.execute("UPDATE export_template SET name = ?, config = ?, updated_at = ? WHERE id = ?",
+                                    (name, json.dumps(cfg, ensure_ascii=False), now, tid))
+                if cur.rowcount == 0:
+                    raise ApiError(404, "NOT_FOUND", "导出模板 %s 不存在" % tid)
+            _conn.commit()
+    except sqlite3.IntegrityError:
+        with _lock:
+            _conn.rollback()
+        raise ApiError(409, "DUPLICATE_NAME", "已有同名模板：%s" % name)
+    return get_template(tid)
+
+
+def delete_template(tid):
+    with _lock:
+        cur = _conn.execute("DELETE FROM export_template WHERE id = ?", (tid,))
+        _conn.commit()
+    if cur.rowcount == 0:
+        raise ApiError(404, "NOT_FOUND", "导出模板 %s 不存在" % tid)
+
+
+def export_rows(q):
+    """按 from/to（或 month）和 category 取记录，返回 (范围标签, 行列表)。"""
+    if q.get("from") or q.get("to"):
+        if not q.get("from") or not q.get("to"):
+            raise ApiError(400, "MISSING_PARAM", "from 和 to 需要同时提供")
+        f, t = parse_date(q["from"], "from"), parse_date(q["to"], "to")
+        if f > t:
+            raise ApiError(400, "INVALID_RANGE", "开始日期不能晚于结束日期")
+        label = "%s_%s" % (f, t)
+    else:
+        month = q.get("month") or date.today().strftime("%Y-%m")
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+            raise ApiError(400, "INVALID_MONTH", "month 必须是 YYYY-MM")
+        f, t, label = month + "-01", month + "-31", month
+    where, args = ["e.spent_on BETWEEN ? AND ?"], [f, t]
+    if q.get("category"):
+        if q["category"] not in CATEGORIES:
+            raise ApiError(400, "INVALID_CATEGORY", "category 无效")
+        where.append("e.category = ?")
+        args.append(q["category"])
     with _lock:
         rows = _conn.execute(
-            "SELECT e.*, (SELECT COUNT(*) FROM attachment a WHERE a.expense_id = e.id) AS n FROM expense e "
-            "WHERE spent_on LIKE ? ORDER BY spent_on, id",
-            (month + "-%",),
-        ).fetchall()
+            "SELECT e.*, (SELECT COUNT(*) FROM attachment a WHERE a.expense_id = e.id) AS attachment_count, "
+            "(SELECT GROUP_CONCAT(original_name, '; ') FROM attachment a WHERE a.expense_id = e.id) AS attachment_names "
+            "FROM expense e WHERE " + " AND ".join(where) + " ORDER BY e.spent_on, e.id", args).fetchall()
+    return label, [dict(r) for r in rows]
 
-    def cell(v):
-        s = "" if v is None else str(v)
-        if s[:1] in ("=", "+", "-", "@"):  # 防止表格软件把文本当公式执行
-            s = "'" + s
-        return '"' + s.replace('"', '""') + '"' if re.search(r'[",\r\n]', s) else s
 
-    lines = ["date,category,sub_category,amount_mxn,merchant,note,attachments"]
-    for r in rows:
-        lines.append(",".join([
-            r["spent_on"], r["category"], cell(r["sub_category"]), "%.2f" % (r["amount_minor"] / 100.0),
-            cell(r["merchant"]), cell(r["note"]), str(r["n"]),
-        ]))
-    return month, ("﻿" + "\r\n".join(lines) + "\r\n").encode("utf-8")
+def export_preview(body):
+    if not isinstance(body, dict):
+        raise ApiError(400, "INVALID_BODY", "请求体必须是 JSON 对象")
+    if body.get("config") is not None:
+        try:
+            cfg = exporter.validate_config(body["config"])
+        except ValueError as e:
+            raise ApiError(400, "INVALID_TEMPLATE", str(e))
+    else:
+        cfg = get_template(body.get("template") or "default")["config"]
+    q = {k: body.get(k) for k in ("from", "to", "month", "category") if body.get(k)}
+    _, rows = export_rows(q)
+    rows = exporter.filter_rows(rows, cfg)
+    header, data, count, total = exporter.build_table(rows, cfg)
+    limit = 12
+    shown = data[:limit]
+    if cfg["totalRow"] and len(data) > limit:
+        shown = data[:limit - 1] + [data[-1]]
+    return {"header": header, "rows": shown, "count": count, "totalMinor": total,
+            "truncated": len(data) > limit, "hasTotalRow": bool(cfg["totalRow"] and data)}
+
+
+def export_csv(q):
+    tpl = get_template(q.get("template") or "default")
+    cfg = exporter.validate_config(tpl["config"])
+    label, rows = export_rows(q)
+    rows = exporter.filter_rows(rows, cfg)
+    header, data, _, _ = exporter.build_table(rows, cfg)
+    ascii_name = "expenses_%s_%s.csv" % (label, re.sub(r"[^A-Za-z0-9_-]+", "-", str(tpl["id"])))
+    utf8_name = "%s_%s.csv" % (label, tpl["name"])
+    return ascii_name, utf8_name, exporter.to_csv(header, data, cfg)
 
 
 # ---------- 小票识别 ----------
@@ -631,6 +869,9 @@ class Handler(BaseHTTPRequestHandler):
         if hit and m == "POST":
             data = self.read_body(MAX_FILE)
             return self.send_json(201, add_attachment(int(hit.group(1)), q.get("name"), data))
+        hit = re.fullmatch(r"/api/attachments/(\d+)/reveal", path)
+        if hit and m == "POST":
+            return self.send_json(200, reveal_attachment(int(hit.group(1))))
         hit = re.fullmatch(r"/api/attachments/(\d+)/link", path)
         if hit and m == "POST":
             return self.send_json(201, link_attachment(int(hit.group(1)), self.read_json()))
@@ -650,9 +891,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/stats/summary" and m == "GET":
             return self.send_json(200, stats_summary(q))
         if path == "/api/export.csv" and m == "GET":
-            month, body = export_csv(q)
-            return self.send_bytes(200, body, "text/csv; charset=utf-8",
-                                   {"Content-Disposition": 'attachment; filename="expenses-%s.csv"' % month})
+            ascii_name, utf8_name, body = export_csv(q)
+            return self.send_bytes(200, body, "text/csv; charset=utf-8", {
+                "Content-Disposition": "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (ascii_name, quote(utf8_name))})
+        if path == "/api/export/meta" and m == "GET":
+            return self.send_json(200, exporter.meta())
+        if path == "/api/export/preview" and m == "POST":
+            return self.send_json(200, export_preview(self.read_json()))
+        if path == "/api/export-templates":
+            if m == "GET":
+                return self.send_json(200, list_templates())
+            if m == "POST":
+                return self.send_json(201, save_template(None, self.read_json()))
+        hit = re.fullmatch(r"/api/export-templates/(\d+)", path)
+        if hit:
+            tid = int(hit.group(1))
+            if m == "GET":
+                return self.send_json(200, get_template(tid))
+            if m == "PUT":
+                return self.send_json(200, save_template(tid, self.read_json()))
+            if m == "DELETE":
+                delete_template(tid)
+                return self.send_bytes(204, b"", "application/json")
         raise ApiError(404, "NOT_FOUND", "接口不存在：%s %s" % (self.command, path))
 
     def serve_attachment(self, att_id, q):
@@ -665,7 +925,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "FILE_MISSING", "附件文件已不在磁盘上")
         disp = "attachment" if q.get("download") else "inline"
         self.send_bytes(200, data, row["mime_type"], {
-            "Content-Disposition": "%s; filename*=UTF-8''%s" % (disp, quote(row["original_name"])),
+            "Content-Disposition": "%s; filename*=UTF-8''%s" % (disp, quote(os.path.basename(row["stored_path"]))),
         })
 
     def serve_static(self, path):
@@ -683,6 +943,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init_db()
+    organize_all()
     try:
         httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError as err:

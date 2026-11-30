@@ -9,18 +9,21 @@
     --bg: #f5f6f8; --panel: #ffffff; --text: #1c2230; --muted: #687083; --border: #e2e5ea;
     --accent: #2563eb; --accent-text: #ffffff; --danger: #d92d20; --soft: #f0f2f5;
     --c-HOTEL: #7c3aed; --c-MEAL: #e8590c; --c-TRANSPORT: #0b7fc1; --c-OTHER: #64748b;
+    --wk-bg: #fdecec; --wk-text: #c81e1e; --wk-band: rgba(220, 38, 38, .07);
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #101318; --panel: #181d24; --text: #e7eaf0; --muted: #98a1b0; --border: #2a313b;
       --accent: #5b9cf6; --accent-text: #0b1220; --danger: #f97066; --soft: #1f252e;
       --c-HOTEL: #a78bfa; --c-MEAL: #fb923c; --c-TRANSPORT: #38bdf8; --c-OTHER: #94a3b8;
+      --wk-bg: rgba(248, 113, 113, .14); --wk-text: #fca5a5; --wk-band: rgba(248, 113, 113, .08);
     }
   }
   :root[data-theme="dark"] {
     --bg: #101318; --panel: #181d24; --text: #e7eaf0; --muted: #98a1b0; --border: #2a313b;
     --accent: #5b9cf6; --accent-text: #0b1220; --danger: #f97066; --soft: #1f252e;
     --c-HOTEL: #a78bfa; --c-MEAL: #fb923c; --c-TRANSPORT: #38bdf8; --c-OTHER: #94a3b8;
+    --wk-bg: rgba(248, 113, 113, .14); --wk-text: #fca5a5; --wk-band: rgba(248, 113, 113, .08);
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
@@ -84,7 +87,17 @@
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   td.note { white-space: normal; max-width: 260px; color: var(--muted); }
   .badge { display: inline-flex; align-items: center; gap: 5px; }
+  tr.weekend td { background: var(--wk-bg); }
+  tr.weekend td.date { color: var(--wk-text); font-weight: 600; }
+  td.date .wd { color: var(--muted); font-size: 12px; margin-left: 4px; font-weight: 400; }
+  tr.weekend td.date .wd { color: var(--wk-text); }
   tr.editing td { background: var(--soft); }
+  .axis text.wk { fill: var(--wk-text); font-weight: 600; }
+  .daysum { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .daysum b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .daysum .wkv b { color: var(--wk-text); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--wk-bg);
+    border: 1px solid var(--wk-text); vertical-align: -1px; margin-right: 4px; }
   dialog { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text);
     width: min(720px, calc(100vw - 32px)); max-height: 85vh; padding: 0; }
   dialog::backdrop { background: rgba(0,0,0,.45); }
@@ -93,6 +106,9 @@
   .att { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
   .att img { max-width: 100%; border-radius: 6px; display: block; margin-top: 8px; }
   .att .meta { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12px; }
+  .att .meta strong { font-weight: 600; word-break: break-all; }
+  .att .orig { color: var(--muted); font-size: 11px; }
+  .att-links { white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
   .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg);
     padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; }
@@ -119,6 +135,31 @@
   .folio .sum { font-weight: 600; }
   .ok { color: #0f8a4b; }
   input:disabled, select:disabled { opacity: .45; }
+  dialog.wide { width: min(980px, calc(100vw - 32px)); }
+  .exp-top { display: grid; grid-template-columns: 1.4fr 1.6fr 0.8fr; gap: 12px; align-items: end; }
+  @media (max-width: 760px) { .exp-top { grid-template-columns: 1fr; } }
+  .inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .inline input, .inline select { width: auto; }
+  .inline select.grow { flex: 1; min-width: 160px; }
+  .range label.opt { display: inline-flex; gap: 4px; align-items: center; margin: 0 8px 0 0; color: var(--text); font-size: 13px; }
+  .range input[type=radio] { width: auto; }
+  .pv { margin-top: 14px; }
+  .pv .sumline { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .pv table { font-size: 12px; }
+  .pv th { color: var(--text); font-weight: 600; background: var(--soft); }
+  .pv tr.total td { font-weight: 650; border-top: 2px solid var(--border); }
+  .pv td, .pv th { padding: 5px 8px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  .ed-cols { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+  .ed-col { display: grid; grid-template-columns: 24px 1.1fr 1.3fr 1fr auto auto auto; gap: 6px; align-items: center; }
+  .ed-col .idx { color: var(--muted); font-size: 12px; text-align: right; }
+  .ed-col button { padding: 5px 8px; }
+  .ed-col input.hide { visibility: hidden; }
+  .ed-opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 12px; margin-top: 8px; }
+  @media (max-width: 760px) { .ed-opts { grid-template-columns: 1fr; } .ed-col { grid-template-columns: 1fr 1fr; } .ed-col .idx { display: none; } }
+  .checks { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
+  .checks label { display: inline-flex; gap: 6px; align-items: center; margin: 0; color: var(--text); font-size: 13px; }
+  .checks input { width: auto; }
+  .section-t { font-size: 13px; font-weight: 600; margin: 16px 0 2px; }
   input.autofill, select.autofill { outline: 2px solid var(--accent); outline-offset: -1px; background: var(--panel); }
 </style>
 </head>
@@ -126,7 +167,7 @@
 <header>
   <h1>消费看板<small>MXN · 数据保存在本机 data/ 文件夹</small></h1>
   <div class="tools">
-    <button id="btnCsv" type="button">导出本月 CSV</button>
+    <button id="btnCsv" type="button">导出 CSV…</button>
     <button id="btnRestore" type="button" title="导入旧版（浏览器存储版）导出的备份 JSON">导入旧版备份</button>
     <input id="restoreFile" type="file" accept="application/json,.json" hidden>
   </div>
@@ -181,6 +222,11 @@
           <option value="HOTEL">酒店</option>
           <option value="OTHER">其他</option>
         </select>
+        <select id="dayFilter" aria-label="日期类型筛选">
+          <option value="">全部日期</option>
+          <option value="weekday">仅工作日</option>
+          <option value="weekend">仅周末</option>
+        </select>
       </div>
     </div>
 
@@ -203,6 +249,7 @@
         <tbody id="rows"></tbody>
       </table></div>
       <div class="empty" id="tableEmpty" hidden>这个月还没有记录</div>
+      <div class="daysum" id="daySum"></div>
     </div>
   </section>
 </main>
@@ -210,6 +257,79 @@
 <dialog id="attDialog">
   <div class="dlg-head"><strong id="attTitle">凭证</strong><button type="button" id="attClose">关闭</button></div>
   <div class="dlg-body" id="attBody"></div>
+</dialog>
+<dialog id="expDialog" class="wide">
+  <div class="dlg-head"><strong id="expTitle">导出 CSV</strong><button type="button" id="expClose">关闭</button></div>
+  <div class="dlg-body">
+    <div id="expMain">
+      <div class="exp-top">
+        <div>
+          <label for="expTpl">模板</label>
+          <div class="inline">
+            <select id="expTpl" class="grow"></select>
+            <button type="button" id="expNew">新建</button>
+            <button type="button" id="expEdit">编辑</button>
+            <button type="button" id="expCopy">复制</button>
+            <button type="button" id="expDel" class="danger">删除</button>
+          </div>
+        </div>
+        <div class="range">
+          <label>范围</label>
+          <div class="inline">
+            <label class="opt"><input type="radio" name="expRange" value="month" checked>月份</label>
+            <input id="expMonth" type="month" aria-label="导出月份">
+            <label class="opt"><input type="radio" name="expRange" value="custom">自定义</label>
+            <input id="expFrom" type="date" aria-label="开始日期"> – <input id="expTo" type="date" aria-label="结束日期">
+          </div>
+        </div>
+        <div>
+          <label for="expCat">类别</label>
+          <select id="expCat">
+            <option value="">全部类别</option><option value="MEAL">餐饮</option><option value="TRANSPORT">交通</option>
+            <option value="HOTEL">酒店</option><option value="OTHER">其他</option>
+          </select>
+        </div>
+      </div>
+      <div class="pv" id="expPreview"></div>
+      <div class="error" id="expError"></div>
+      <div class="actions"><button type="button" class="primary" id="expGo">导出</button></div>
+    </div>
+
+    <div id="expEditor" hidden>
+      <div class="row2">
+        <div><label for="edName">模板名称</label><input id="edName" maxlength="60" placeholder="例如：公司报销单"></div>
+        <div>
+          <label>从已有的 CSV 模板导入表头（可选）</label>
+          <div class="inline"><button type="button" id="edImportBtn">选择 CSV 文件…</button><span class="hint" id="edImportMsg" style="margin:0"></span></div>
+          <input id="edImport" type="file" accept=".csv,.tsv,.txt,text/csv" hidden>
+        </div>
+      </div>
+      <div class="section-t">列（按顺序导出）</div>
+      <div class="ed-cols" id="edCols"></div>
+      <div class="inline" style="margin-top:8px"><button type="button" id="edAdd">＋ 添加列</button></div>
+      <div class="section-t">格式</div>
+      <div class="ed-opts">
+        <div><label for="edDate">日期格式</label><select id="edDate"></select></div>
+        <div><label for="edLang">类别 / 星期的文字</label><select id="edLang"></select></div>
+        <div><label for="edAmount">金额格式</label><select id="edAmount"></select></div>
+        <div><label for="edDelim">分隔符</label><select id="edDelim"></select></div>
+        <div><label for="edDays">导出哪些日期</label><select id="edDays"></select></div>
+        <div><label for="edSort">排序</label><select id="edSort"><option value="asc">日期从早到晚</option><option value="desc">日期从晚到早</option></select></div>
+      </div>
+      <div class="checks">
+        <label><input type="checkbox" id="edHeader">第一行输出表头</label>
+        <label><input type="checkbox" id="edTotal">末尾加合计行</label>
+        <label><input type="checkbox" id="edBom">Excel 兼容（UTF-8 BOM，防中文乱码）</label>
+      </div>
+      <div class="section-t">预览（使用对话框里选的范围和类别）</div>
+      <div class="pv" id="edPreview" style="margin-top:4px"></div>
+      <div class="error" id="edError"></div>
+      <div class="actions">
+        <button type="button" class="primary" id="edSave">保存模板</button>
+        <button type="button" id="edCancel">返回</button>
+      </div>
+    </div>
+  </div>
 </dialog>
 <div class="toast" id="toast"></div>
 
@@ -254,6 +374,10 @@
   const todayStr = () => ymd(new Date());
   const monthStr = () => todayStr().slice(0, 7);
   const daysInMonth = m => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo, 0).getDate(); };
+  const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const weekdayOf = s => { const [y, mo, d] = s.split('-').map(Number); return new Date(y, mo - 1, d).getDay(); };
+  const isWeekend = s => { const w = weekdayOf(s); return w === 0 || w === 6; };
+  const matchDay = (s, f) => !f || (f === 'weekend') === isWeekend(s);
   function el(tag, attrs = {}, ...kids) {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -313,7 +437,9 @@
 
     renderDaily(m, inMonth);
     renderCats(inMonth, monthTotal);
-    renderTable(inMonth.filter(e => !catF || e.category === catF));
+    $('tableEmpty').textContent = inMonth.length ? '没有符合筛选条件的记录' : '这个月还没有记录';
+    const dayF = $('dayFilter').value;
+    renderTable(inMonth.filter(e => (!catF || e.category === catF) && matchDay(e.spentOn, dayF)));
   }
 
   function niceMax(v) {
@@ -342,6 +468,10 @@
       axis.append(svgEl('text', { x: L - 8, y: y + 4, 'text-anchor': 'end' }, shortMoney((max * i) / 4)));
     }
     const step = pw / days, bw = Math.max(3, step * 0.68);
+    const bands = svgEl('g');
+    for (let i = 0; i < days; i++) {
+      if (isWeekend(`${m}-${pad(i + 1)}`)) bands.append(svgEl('rect', { x: L + i * step, y: T, width: step, height: ph, fill: 'var(--wk-band)' }));
+    }
     const bars = svgEl('g');
     byDay.forEach((d, i) => {
       const x = L + i * step + (step - bw) / 2;
@@ -354,12 +484,15 @@
           svgEl('title', {}, `${m}-${pad(i + 1)} ${CATS[c]} ${money(d[c])}`)));
       }
       if (totals[i]) bars.lastChild.querySelector('title').textContent += `\n当日合计 ${money(totals[i])}`;
-      const every = days > 20 ? 5 : 2;
-      if (i === 0 || (i + 1) % every === 0) axis.append(svgEl('text', { x: L + i * step + step / 2, y: H - 8, 'text-anchor': 'middle' }, i + 1));
+      // 横轴：每个日期都标出，周末红字
+      const wkDay = isWeekend(`${m}-${pad(i + 1)}`);
+      axis.append(svgEl('text', { x: L + i * step + step / 2, y: H - 8, 'text-anchor': 'middle', class: wkDay ? 'wk' : '',
+        style: days > 16 ? 'font-size:9px' : '' }, i + 1));
     });
-    svg.append(grid, bars, axis);
+    svg.append(bands, grid, bars, axis);
     const legend = el('ul', { class: 'legend', style: 'display:flex;gap:14px;flex-wrap:wrap' },
-      CAT_ORDER.map(c => el('li', {}, catDot(c), CATS[c])));
+      CAT_ORDER.map(c => el('li', {}, catDot(c), CATS[c])),
+      el('li', { style: 'color:var(--wk-text)' }, el('span', { class: 'dot', style: 'background:var(--wk-bg);border:1px solid var(--wk-text)' }), '周末'));
     box.replaceChildren(svg, legend);
   }
 
@@ -390,8 +523,9 @@
     $('tableEmpty').hidden = list.length > 0;
     $('rows').replaceChildren(...list.map(e => {
       const n = attCounts.get(e.id) || 0;
-      return el('tr', { class: e.id === editingId ? 'editing' : '' },
-        el('td', {}, e.spentOn.slice(5)),
+      const cls = [isWeekend(e.spentOn) ? 'weekend' : '', e.id === editingId ? 'editing' : ''].filter(Boolean).join(' ');
+      return el('tr', { class: cls },
+        el('td', { class: 'date' }, e.spentOn.slice(5), el('span', { class: 'wd' }, WEEKDAYS[weekdayOf(e.spentOn)])),
         el('td', {}, el('span', { class: 'badge' }, catDot(e.category), CATS[e.category])),
         el('td', {}, e.subCategory || ''),
         el('td', {}, e.merchant || ''),
@@ -402,6 +536,13 @@
           el('button', { class: 'link', type: 'button', onclick: () => startEdit(e) }, '编辑'),
           el('button', { class: 'link danger', type: 'button', onclick: () => removeExpense(e) }, '删除')));
     }));
+    // 工作日 / 周末合计（按当前筛选）
+    const wk = list.filter(e => isWeekend(e.spentOn)), wd = list.filter(e => !isWeekend(e.spentOn));
+    const tot = a => a.reduce((s, e) => s + e.amountMinor, 0);
+    $('daySum').replaceChildren(...(list.length ? [
+      el('span', {}, '工作日 ', el('b', {}, money(tot(wd))), `（${wd.length} 笔）`),
+      el('span', { class: 'wkv' }, el('i', { class: 'swatch' }), '周末 ', el('b', {}, money(tot(wk))), `（${wk.length} 笔）`),
+    ] : []));
   }
 
   // ---------- attachments viewer ----------
@@ -412,13 +553,21 @@
     $('attBody').replaceChildren(...atts.map(a => {
       const url = a.url;
       return el('div', { class: 'att' },
-        el('div', { class: 'meta' }, el('span', {}, `${a.originalName} · ${sizeStr(a.sizeBytes)}`),
-          el('span', {}, el('a', { href: url, target: '_blank', rel: 'noopener' }, '新窗口打开'), ' ',
+        el('div', { class: 'meta' },
+          el('span', { title: `上传时的文件名：${a.originalName}` }, el('strong', {}, a.fileName || a.originalName), ` · ${sizeStr(a.sizeBytes)}`,
+            a.fileName && a.fileName !== a.originalName ? el('div', { class: 'orig' }, `原文件名：${a.originalName}`) : null),
+          el('span', { class: 'att-links' },
+            el('button', { class: 'link', type: 'button', onclick: () => revealAtt(a) }, '在 Finder 中显示'),
+            el('a', { href: url, target: '_blank', rel: 'noopener' }, '新窗口打开'), ' ',
             el('a', { href: url + '?download=1' }, '下载'))),
         a.mimeType.startsWith('image/') ? el('img', { src: url, alt: a.originalName })
           : el('iframe', { src: url, title: a.originalName }));
     }));
     $('attDialog').showModal();
+  }
+  async function revealAtt(a) {
+    try { await api(`/api/attachments/${a.id}/reveal`, { method: 'POST' }); toast('已在 Finder 中显示'); }
+    catch (err) { toast(err.message); }
   }
   $('attClose').onclick = () => $('attDialog').close();
 
@@ -452,7 +601,7 @@
     if (editingId !== e.id) return;
     const ul = $('existingFiles');
     ul.replaceChildren(...atts.map(a => {
-      const li = el('li', {}, el('span', {}, `📎 ${a.originalName}`));
+      const li = el('li', {}, el('span', { title: `原文件名：${a.originalName}` }, `📎 ${a.fileName || a.originalName}`));
       const btn = el('button', { class: 'link danger', type: 'button', onclick: () => {
         if (removedAttIds.has(a.id)) { removedAttIds.delete(a.id); btn.textContent = '移除'; li.style.opacity = 1; }
         else { removedAttIds.add(a.id); btn.textContent = '撤销'; li.style.opacity = .45; }
@@ -622,7 +771,7 @@
       cb.onchange = () => { cb.checked ? st.checked.add(i) : st.checked.delete(i); updateSaveLabel(); };
       return el('tr', {},
         el('td', {}, cb),
-        el('td', {}, mmdd(it.date)),
+        el('td', { style: isWeekend(it.date) ? 'color:var(--wk-text);font-weight:600' : '' }, `${mmdd(it.date)} ${WEEKDAYS[weekdayOf(it.date)]}`),
         el('td', {}, el('span', { class: 'badge' }, catDot(it.category), it.description),
           flags[i] ? el('div', { class: 'flag' }, flags[i]) : null),
         el('td', { class: 'num' }, money(it.amountMinor)));
@@ -754,11 +903,282 @@
   }
 
   // ---------- CSV ----------
-  $('btnCsv').onclick = () => {
+  // ---------- CSV 导出（模板） ----------
+  const LS_TPL = 'expense-dashboard.exportTemplate';
+  let expMeta = null, expTemplates = [], edState = null, edTimer = null;
+  const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } };
+  const curTpl = () => expTemplates.find(t => String(t.id) === $('expTpl').value);
+  const fieldLabel = k => (expMeta.fields.find(f => f.key === k) || {}).label || k;
+
+  function expRange() {
+    const q = {};
+    if (document.querySelector('input[name=expRange]:checked').value === 'custom') {
+      q.from = $('expFrom').value; q.to = $('expTo').value;
+    } else q.month = $('expMonth').value || monthStr();
+    if ($('expCat').value) q.category = $('expCat').value;
+    return q;
+  }
+  function renderPreview(box, res) {
+    if (!res.count) { box.replaceChildren(el('div', { class: 'empty' }, '所选范围内没有符合条件的记录')); return; }
+    const head = res.header ? el('thead', {}, el('tr', {}, res.header.map(h => el('th', {}, h || ' ')))) : null;
+    const n = res.rows.length;
+    const body = el('tbody', {}, res.rows.map((r, i) => el('tr', { class: res.hasTotalRow && i === n - 1 ? 'total' : '' },
+      r.map(v => el('td', { title: v }, v)))));
+    box.replaceChildren(
+      el('div', { class: 'sumline' }, `共 ${res.count} 条，合计 ${money(res.totalMinor)}`, res.truncated ? '（预览只显示前几行）' : ''),
+      el('div', { class: 'tablewrap' }, el('table', {}, head, body)));
+  }
+  async function refreshPreview() {
+    $('expError').textContent = '';
+    const tpl = curTpl();
+    if (!tpl) return;
+    $('expEdit').disabled = $('expDel').disabled = !!tpl.builtin;
+    $('expEdit').title = tpl.builtin ? '内置模板不能修改，可以点「复制」后再改' : '';
+    const q = expRange();
+    if ('from' in q && (!q.from || !q.to)) { $('expPreview').replaceChildren(el('div', { class: 'empty' }, '请选择开始和结束日期')); return; }
+    try { renderPreview($('expPreview'), await api('/api/export/preview', jsonOpts('POST', { template: tpl.id, ...q }))); }
+    catch (err) { $('expPreview').replaceChildren(); $('expError').textContent = err.message; }
+  }
+  async function loadTemplates(selectId) {
+    expTemplates = await api('/api/export-templates');
+    $('expTpl').replaceChildren(...expTemplates.map(t => el('option', { value: t.id }, t.builtin ? `${t.name}（内置）` : t.name)));
+    const want = selectId != null ? String(selectId) : lsGet(LS_TPL);
+    if (want && expTemplates.some(t => String(t.id) === want)) $('expTpl').value = want;
+  }
+  async function openExport() {
+    try {
+      if (!expMeta) expMeta = await api('/api/export/meta');
+      await loadTemplates();
+    } catch (err) { toast(err.message); return; }
     const m = $('month').value || monthStr();
-    if (!expenses.some(e => e.spentOn.startsWith(m))) { toast('这个月没有记录'); return; }
-    const a = el('a', { href: `/api/export.csv?month=${m}`, download: `expenses-${m}.csv` });
+    $('expMonth').value = m;
+    $('expFrom').value = `${m}-01`; $('expTo').value = `${m}-${pad(daysInMonth(m))}`;
+    $('expCat').value = $('catFilter').value;
+    showEditor(false);
+    $('expDialog').showModal();
+    refreshPreview();
+  }
+  $('btnCsv').onclick = openExport;
+  $('expClose').onclick = () => $('expDialog').close();
+  ['expTpl', 'expMonth', 'expFrom', 'expTo', 'expCat'].forEach(id => $(id).addEventListener('change', () => {
+    if (id === 'expFrom' || id === 'expTo') document.querySelector('input[name=expRange][value=custom]').checked = true;
+    if (id === 'expMonth') document.querySelector('input[name=expRange][value=month]').checked = true;
+    refreshPreview();
+  }));
+  document.querySelectorAll('input[name=expRange]').forEach(r => r.addEventListener('change', refreshPreview));
+  $('expGo').onclick = () => {
+    const tpl = curTpl();
+    const q = expRange();
+    if ('from' in q && (!q.from || !q.to)) { $('expError').textContent = '请选择开始和结束日期'; return; }
+    lsSet(LS_TPL, String(tpl.id));
+    const a = el('a', { href: '/api/export.csv?' + new URLSearchParams({ template: tpl.id, ...q }) });
     document.body.append(a); a.click(); a.remove();
+    toast(`已按「${tpl.name}」导出`);
+  };
+  $('expDel').onclick = async () => {
+    const tpl = curTpl();
+    if (!tpl || tpl.builtin || !confirm(`删除模板「${tpl.name}」？`)) return;
+    try { await api(`/api/export-templates/${tpl.id}`, { method: 'DELETE' }); await loadTemplates('default'); refreshPreview(); toast('已删除模板'); }
+    catch (err) { $('expError').textContent = err.message; }
+  };
+
+  // ----- 模板编辑器 -----
+  const clone = o => JSON.parse(JSON.stringify(o));
+  function showEditor(on) {
+    $('expMain').hidden = on; $('expEditor').hidden = !on;
+    $('expTitle').textContent = on ? (edState && edState.id ? '编辑导出模板' : '新建导出模板') : '导出 CSV';
+  }
+  function fillSelect(id, items) { $(id).replaceChildren(...items.map(o => el('option', { value: o.key }, o.label))); }
+  function openEditor(tpl, copy) {
+    const base = tpl ? clone(tpl.config) : { ...clone(expMeta.defaults),
+      columns: [{ field: 'date', header: '日期' }, { field: 'category', header: '类别' }, { field: 'merchant', header: '商家' }, { field: 'amount', header: '金额' }] };
+    edState = { id: tpl && !copy && !tpl.builtin ? tpl.id : null, config: base };
+    $('edName').value = tpl ? (copy || tpl.builtin ? `${tpl.name} 副本` : tpl.name) : '';
+    fillSelect('edDate', expMeta.dateFormats.map(f => ({ key: f, label: f })));
+    fillSelect('edLang', expMeta.languages);
+    fillSelect('edAmount', expMeta.amountFormats);
+    fillSelect('edDelim', expMeta.delimiters);
+    fillSelect('edDays', expMeta.dayFilters);
+    $('edDate').value = base.dateFormat; $('edLang').value = base.language; $('edAmount').value = base.amountFormat;
+    $('edDelim').value = base.delimiter === '\t' ? 'tab' : base.delimiter; $('edDays').value = base.dayFilter; $('edSort').value = base.sort;
+    $('edHeader').checked = base.header !== false; $('edTotal').checked = !!base.totalRow; $('edBom').checked = base.bom !== false;
+    $('edImportMsg').textContent = ''; $('edError').textContent = '';
+    renderCols();
+    showEditor(true);
+    edPreview();
+  }
+  function renderCols() {
+    const cols = edState.config.columns;
+    $('edCols').replaceChildren(...cols.map((c, i) => {
+      const sel = el('select', { 'aria-label': `第 ${i + 1} 列字段` }, expMeta.fields.map(f => el('option', { value: f.key }, f.label)));
+      sel.value = c.field;
+      const hdr = el('input', { value: c.header || '', placeholder: '表头名称', 'aria-label': `第 ${i + 1} 列表头` });
+      const val = el('input', { value: c.value || '', placeholder: '固定值，例如姓名', class: c.field === 'constant' ? '' : 'hide', 'aria-label': `第 ${i + 1} 列固定值` });
+      sel.onchange = () => {
+        if (!c.header || c.header === fieldLabel(c.field)) { c.header = fieldLabel(sel.value); hdr.value = c.header; }
+        c.field = sel.value; val.classList.toggle('hide', c.field !== 'constant');
+        if (c.field !== 'constant') delete c.value;
+        edPreview();
+      };
+      hdr.oninput = () => { c.header = hdr.value; edPreview(); };
+      val.oninput = () => { c.value = val.value; edPreview(); };
+      const mv = d => () => { const j = i + d; if (j < 0 || j >= cols.length) return; [cols[i], cols[j]] = [cols[j], cols[i]]; renderCols(); edPreview(); };
+      return el('div', { class: 'ed-col' }, el('span', { class: 'idx' }, i + 1), sel, hdr, val,
+        el('button', { type: 'button', title: '上移', onclick: mv(-1), disabled: i === 0 }, '↑'),
+        el('button', { type: 'button', title: '下移', onclick: mv(1), disabled: i === cols.length - 1 }, '↓'),
+        el('button', { type: 'button', title: '删除这一列', class: 'danger', onclick: () => { cols.splice(i, 1); renderCols(); edPreview(); } }, '✕'));
+    }));
+  }
+  function readEditor() {
+    const c = edState.config;
+    return { name: $('edName').value.trim(), config: { ...c, columns: c.columns.map(x => ({ ...x })),
+      dateFormat: $('edDate').value, language: $('edLang').value, amountFormat: $('edAmount').value, delimiter: $('edDelim').value,
+      dayFilter: $('edDays').value, sort: $('edSort').value, header: $('edHeader').checked, totalRow: $('edTotal').checked, bom: $('edBom').checked } };
+  }
+  function edPreview() {
+    clearTimeout(edTimer);
+    edTimer = setTimeout(async () => {
+      const { config } = readEditor();
+      if (!config.columns.length) { $('edPreview').replaceChildren(el('div', { class: 'empty' }, '请至少添加一列')); return; }
+      const q = expRange();
+      if ('from' in q && (!q.from || !q.to)) return;
+      try { renderPreview($('edPreview'), await api('/api/export/preview', jsonOpts('POST', { config, ...q }))); }
+      catch (err) { $('edPreview').replaceChildren(el('div', { class: 'error' }, '预览失败：' + err.message)); }
+    }, 250);
+  }
+  ['edDate', 'edLang', 'edAmount', 'edDelim', 'edDays', 'edSort', 'edHeader', 'edTotal', 'edBom'].forEach(id => $(id).addEventListener('change', edPreview));
+  $('edAdd').onclick = () => { edState.config.columns.push({ field: 'blank', header: '' }); renderCols(); edPreview(); };
+  $('expNew').onclick = () => openEditor(null);
+  $('expEdit').onclick = () => { const t = curTpl(); if (t && !t.builtin) openEditor(t); };
+  $('expCopy').onclick = () => { const t = curTpl(); if (t) openEditor(t, true); };
+  $('edCancel').onclick = () => { showEditor(false); refreshPreview(); };
+  $('edSave').onclick = async () => {
+    const body = readEditor();
+    if (!body.name) { $('edError').textContent = '请填写模板名称'; $('edName').focus(); return; }
+    if (!body.config.columns.length) { $('edError').textContent = '请至少添加一列'; return; }
+    try {
+      const saved = edState.id ? await api(`/api/export-templates/${edState.id}`, jsonOpts('PUT', body))
+                               : await api('/api/export-templates', jsonOpts('POST', body));
+      await loadTemplates(saved.id);
+      lsSet(LS_TPL, String(saved.id));
+      showEditor(false); refreshPreview(); toast('模板已保存');
+    } catch (err) { $('edError').textContent = err.message; }
+  };
+
+  // ----- 从 CSV 模板导入表头，自动匹配字段 -----
+  const norm = t => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+  // 表头关键词 → 字段（按顺序匹配，先具体后笼统）；支持英文 / 西语 / 中文
+  const GUESS = [
+    ['weekday', ['day of week', 'day of the week', 'weekday', 'dia de la semana', 'dia semana', '星期']],
+    ['day_type', ['weekend', 'fin de semana', '周末', '工作日']],
+    ['date', ['date', 'fecha', '日期']],
+    ['blank', ['usd', 'exchange', 'converted', 'approved', 'approver', 'approval', 'signature', 'manager', 'tax', 'vat', 'iva', 'tip',
+      'gratuity', 'mileage', 'miles', 'km', 'autoriz', 'firma', 'impuesto', 'propina', '审批', '签字', '税']],
+    ['sub_category', ['subcategory', 'sub-category', 'sub category', 'subcategoria', 'subtipo', '子类别']],
+    ['attachment_count', ['receipt attached', 'receipt (y/n)', 'receipts attached', 'has receipt', 'number of receipts', '# receipts']],
+    ['attachment_names', ['receipt', 'invoice', 'attachment', 'comprobante', 'factura', 'recibo', 'evidencia', 'archivo', '凭证', '发票']],
+    ['currency', ['currency', 'curr.', 'ccy', 'moneda', 'divisa', '币种', '货币']],
+    ['constant', ['employee', 'emp id', 'emp. id', 'staff', 'cost center', 'cost centre', 'department', 'dept', 'project', 'gl account',
+      'gl code', 'account code', 'business unit', 'payment method', 'payment type', 'paid by', 'card', 'city', 'location', 'country',
+      'reimbursable', 'billable', 'client', 'report', 'centro de costo', 'numero de empleado', 'empleado', 'departamento', 'proyecto',
+      'empresa', 'company', 'forma de pago', 'ciudad', '员工', '姓名', '部门', '项目', '成本中心', '公司']],
+    ['category', ['expense type', 'expense category', 'category', 'tipo de gasto', 'categoria', 'rubro', '类别', '分类', '类型']],
+    ['merchant', ['merchant', 'vendor', 'supplier', 'payee', 'paid to', 'store', 'establishment', 'proveedor', 'comercio',
+      'establecimiento', 'razon social', 'emisor', 'lugar', '商家', '供应商']],
+    ['amount', ['amount', 'total', 'cost', 'price', 'value', 'sum', 'importe', 'monto', 'cantidad', 'valor', 'precio', '金额', '费用']],
+    ['category', ['type', 'tipo']],
+    ['note', ['description', 'business purpose', 'purpose', 'details', 'detail', 'notes', 'note', 'comments', 'comment', 'remarks',
+      'memo', 'item', 'explanation', 'reason', 'concepto', 'descripcion', 'nota', 'observacion', 'comentario', 'motivo', 'proposito',
+      '备注', '说明', '用途']],
+    ['constant', ['name', 'nombre', 'area']],
+    ['id', ['line', 'line #', 'no.', 'no', 'id', '#', 'ref', 'folio', 'numero', '编号', '序号']],
+  ];
+  const ENGLISH_HINTS = ['date', 'amount', 'merchant', 'vendor', 'description', 'expense', 'category', 'receipt', 'employee',
+    'total', 'purpose', 'currency', 'notes', 'type', 'cost'];
+  function guessField(h) {
+    const n = norm(h).replace(/\s+/g, ' ');
+    if (!n) return 'blank';
+    const words = n.split(/[^a-z0-9#.一-鿿]+/).filter(Boolean);
+    for (const [field, keys] of GUESS) {
+      // 短关键词（≤3 个字符的英文，如 "id"、"tax"）只匹配整词，避免误伤
+      if (keys.some(k => n === k || (/^[a-z#.]{1,3}$/.test(k) ? words.includes(k) : n.includes(k)))) return field;
+    }
+    return 'blank';
+  }
+  function parseCsvLine(line, d) {
+    const out = []; let cur = '', q = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (q) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === d) { out.push(cur); cur = ''; }
+      else cur += ch;
+    }
+    out.push(cur);
+    return out.map(x => x.trim());
+  }
+  $('edImportBtn').onclick = () => $('edImport').click();
+  $('edImport').onchange = async ev => {
+    const file = ev.target.files[0]; ev.target.value = '';
+    if (!file) return;
+    let text = await file.text();
+    text = text.replace(/^﻿/, '');
+    const lines = text.split(/\r?\n/).filter(l => l.trim());
+    if (!lines.length) { $('edImportMsg').textContent = '文件是空的'; return; }
+    const count = (l, ch) => parseCsvLine(l, ch).length;
+    const delim = [',', ';', '\t'].sort((a, b) => count(lines[0], b) - count(lines[0], a))[0];
+    const headers = parseCsvLine(lines[0], delim);
+    const cols = headers.map(h => {
+      const f = guessField(h);
+      return f === 'constant' ? { field: f, header: h, value: '' } : { field: f, header: h };
+    });
+    edState.config.columns = cols;
+    $('edDelim').value = delim === '\t' ? 'tab' : delim;
+    // 英文表头：类别 / 星期用英文，日期有歧义时按美式 月/日
+    // 判断表头语言：按整词计分，避免 "costo" 被当成英文 "cost"
+    const hdrWords = h => norm(h).split(/[^a-z0-9\u4e00-\u9fff]+/).filter(Boolean);
+    const ES_HINTS = ['fecha', 'importe', 'monto', 'proveedor', 'concepto', 'comprobante', 'gasto', 'empleado', 'costo', 'tipo',
+      'descripcion', 'moneda', 'factura', 'nombre'];
+    const score = hints => headers.filter(h => hdrWords(h).some(w => hints.includes(w))).length;
+    const enScore = score(ENGLISH_HINTS), esScore = score(ES_HINTS);
+    const chinese = headers.some(h => /[\u4e00-\u9fff]/.test(h));
+    const english = !chinese && enScore > esScore;
+    const spanish = !chinese && esScore > enScore;
+    if (english) { $('edLang').value = 'en'; $('edDate').value = 'MM/DD/YYYY'; $('edAmount').value = 'thousands'; }
+    else if (spanish) { $('edLang').value = 'es'; $('edDate').value = 'DD/MM/YYYY'; $('edAmount').value = 'plain'; }
+    else if (chinese) { $('edLang').value = 'zh'; $('edDate').value = 'YYYY-MM-DD'; $('edAmount').value = 'plain'; }
+    // 有示例数据行时，按示例推断日期 / 金额格式
+    if (lines[1]) {
+      const sample = parseCsvLine(lines[1], delim);
+      cols.forEach((c, i) => {
+        const v = sample[i] || '';
+        if (c.field === 'date') {
+          if (/^\d{4}-\d{2}-\d{2}$/.test(v)) $('edDate').value = 'YYYY-MM-DD';
+          else if (/^\d{4}\/\d{1,2}\/\d{1,2}$/.test(v)) $('edDate').value = 'YYYY/MM/DD';
+          else if (/^\d{1,2}\.\d{1,2}\.\d{4}$/.test(v)) $('edDate').value = 'DD.MM.YYYY';
+          else if (/^[A-Za-z]{3}\.? \d{1,2}, \d{4}$/.test(v)) $('edDate').value = 'MMM D, YYYY';
+          else if (/^\d{1,2}-[A-Za-z]{3}-\d{2,4}$/.test(v)) $('edDate').value = 'DD-MMM-YYYY';
+          else if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(v)) $('edDate').value = 'DD-MM-YYYY';
+          else {
+            const m = v.match(/^(\d{1,2})\/(\d{1,2})\/\d{4}$/);
+            if (m) $('edDate').value = Number(m[2]) > 12 ? 'MM/DD/YYYY' : Number(m[1]) > 12 ? 'DD/MM/YYYY' : (english ? 'MM/DD/YYYY' : 'DD/MM/YYYY');
+          }
+        }
+        if (c.field === 'amount') {
+          if (/^\$/.test(v)) $('edAmount').value = 'currency';
+          else if (/^\d{1,3}(,\d{3})+\.\d{2}$/.test(v)) $('edAmount').value = 'thousands';
+          else if (/^\d+,\d{2}$/.test(v)) $('edAmount').value = 'comma';
+          else if (/^\d+\.\d{2}$/.test(v)) $('edAmount').value = english ? 'thousands' : 'plain';
+        }
+      });
+    }
+    if (!$('edName').value.trim()) $('edName').value = file.name.replace(/\.[^.]+$/, '');
+    const matched = cols.filter(c => c.field !== 'blank' && c.field !== 'constant').length;
+    const consts = cols.filter(c => c.field === 'constant').length;
+    $('edImportMsg').textContent = `已导入 ${cols.length} 列：自动匹配 ${matched} 列` +
+      (consts ? `，${consts} 列设为固定值（请填写）` : '') + (cols.length - matched - consts ? `，${cols.length - matched - consts} 列未识别（设为空列，可手动选择）` : '');
+    renderCols(); edPreview();
   };
 
   // ---------- 旧版（浏览器 IndexedDB 版）数据导入 ----------
@@ -845,6 +1265,7 @@
 
   $('month').onchange = render;
   $('catFilter').onchange = render;
+  $('dayFilter').onchange = render;
 
   // ---------- init ----------
   (async () => {
