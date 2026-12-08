@@ -315,7 +315,10 @@
         <div><label for="edDelim">分隔符</label><select id="edDelim"></select></div>
         <div><label for="edDays">导出哪些日期</label><select id="edDays"></select></div>
         <div><label for="edSort">排序</label><select id="edSort"><option value="asc">日期从早到晚</option><option value="desc">日期从晚到早</option></select></div>
+        <div><label for="edBool">「缺少凭证」的写法</label><select id="edBool"></select></div>
       </div>
+      <div class="section-t">类别对应的值（例如公司系统里的 Expense Type；留空则用上面选的语言）</div>
+      <div class="ed-opts" id="edCatMap"></div>
       <div class="checks">
         <label><input type="checkbox" id="edHeader">第一行输出表头</label>
         <label><input type="checkbox" id="edTotal">末尾加合计行</label>
@@ -1000,9 +1003,22 @@
     fillSelect('edAmount', expMeta.amountFormats);
     fillSelect('edDelim', expMeta.delimiters);
     fillSelect('edDays', expMeta.dayFilters);
+    fillSelect('edBool', expMeta.boolStyles);
+    $('edBool').value = base.boolStyle || 'YN';
+    const cmap = base.categoryMap || {};
+    $('edCatMap').replaceChildren(...['HOTEL', 'MEAL', 'TRANSPORT', 'OTHER'].map(k => {
+      const inp = el('input', { id: `edCat_${k}`, value: cmap[k] || '', maxlength: 80 });
+      inp.addEventListener('input', edPreview);
+      return el('div', {}, el('label', { for: `edCat_${k}` }, `${CATS[k]}（${k}）`), inp);
+    }));
+    const syncCatPlaceholders = () => ['HOTEL', 'MEAL', 'TRANSPORT', 'OTHER'].forEach(k => {
+      $(`edCat_${k}`).placeholder = expMeta.categoryLabels[k][$('edLang').value] || k;
+    });
+    $('edLang').onchange = () => { syncCatPlaceholders(); edPreview(); };
     $('edDate').value = base.dateFormat; $('edLang').value = base.language; $('edAmount').value = base.amountFormat;
     $('edDelim').value = base.delimiter === '\t' ? 'tab' : base.delimiter; $('edDays').value = base.dayFilter; $('edSort').value = base.sort;
     $('edHeader').checked = base.header !== false; $('edTotal').checked = !!base.totalRow; $('edBom').checked = base.bom !== false;
+    syncCatPlaceholders();
     $('edImportMsg').textContent = ''; $('edError').textContent = '';
     renderCols();
     showEditor(true);
@@ -1034,7 +1050,9 @@
     const c = edState.config;
     return { name: $('edName').value.trim(), config: { ...c, columns: c.columns.map(x => ({ ...x })),
       dateFormat: $('edDate').value, language: $('edLang').value, amountFormat: $('edAmount').value, delimiter: $('edDelim').value,
-      dayFilter: $('edDays').value, sort: $('edSort').value, header: $('edHeader').checked, totalRow: $('edTotal').checked, bom: $('edBom').checked } };
+      dayFilter: $('edDays').value, sort: $('edSort').value, header: $('edHeader').checked, totalRow: $('edTotal').checked, bom: $('edBom').checked,
+      boolStyle: $('edBool').value,
+      categoryMap: Object.fromEntries(['HOTEL', 'MEAL', 'TRANSPORT', 'OTHER'].map(k => [k, $(`edCat_${k}`).value.trim()]).filter(([, v]) => v)) } };
   }
   function edPreview() {
     clearTimeout(edTimer);
@@ -1047,7 +1065,7 @@
       catch (err) { $('edPreview').replaceChildren(el('div', { class: 'error' }, '预览失败：' + err.message)); }
     }, 250);
   }
-  ['edDate', 'edLang', 'edAmount', 'edDelim', 'edDays', 'edSort', 'edHeader', 'edTotal', 'edBom'].forEach(id => $(id).addEventListener('change', edPreview));
+  ['edDate', 'edAmount', 'edDelim', 'edDays', 'edSort', 'edHeader', 'edTotal', 'edBom', 'edBool'].forEach(id => $(id).addEventListener('change', edPreview));
   $('edAdd').onclick = () => { edState.config.columns.push({ field: 'blank', header: '' }); renderCols(); edPreview(); };
   $('expNew').onclick = () => openEditor(null);
   $('expEdit').onclick = () => { const t = curTpl(); if (t && !t.builtin) openEditor(t); };
@@ -1075,13 +1093,14 @@
     ['date', ['date', 'fecha', '日期']],
     ['blank', ['usd', 'exchange', 'converted', 'approved', 'approver', 'approval', 'signature', 'manager', 'tax', 'vat', 'iva', 'tip',
       'gratuity', 'mileage', 'miles', 'km', 'autoriz', 'firma', 'impuesto', 'propina', '审批', '签字', '税']],
+    ['receipt_missing', ['receipt missing', 'missing receipt', 'no receipt', 'without receipt', 'sin comprobante', '缺少凭证', '无凭证']],
     ['sub_category', ['subcategory', 'sub-category', 'sub category', 'subcategoria', 'subtipo', '子类别']],
     ['attachment_count', ['receipt attached', 'receipt (y/n)', 'receipts attached', 'has receipt', 'number of receipts', '# receipts']],
     ['attachment_names', ['receipt', 'invoice', 'attachment', 'comprobante', 'factura', 'recibo', 'evidencia', 'archivo', '凭证', '发票']],
     ['currency', ['currency', 'curr.', 'ccy', 'moneda', 'divisa', '币种', '货币']],
     ['constant', ['employee', 'emp id', 'emp. id', 'staff', 'cost center', 'cost centre', 'department', 'dept', 'project', 'gl account',
       'gl code', 'account code', 'business unit', 'payment method', 'payment type', 'paid by', 'card', 'city', 'location', 'country',
-      'reimbursable', 'billable', 'client', 'report', 'centro de costo', 'numero de empleado', 'empleado', 'departamento', 'proyecto',
+      'reimbursable', 'billable', 'client', 'report', 'business unit', 'template', 'justification', 'task', 'location', 'centro de costo', 'numero de empleado', 'empleado', 'departamento', 'proyecto',
       'empresa', 'company', 'forma de pago', 'ciudad', '员工', '姓名', '部门', '项目', '成本中心', '公司']],
     ['category', ['expense type', 'expense category', 'category', 'tipo de gasto', 'categoria', 'rubro', '类别', '分类', '类型']],
     ['merchant', ['merchant', 'vendor', 'supplier', 'payee', 'paid to', 'store', 'establishment', 'proveedor', 'comercio',
@@ -1097,7 +1116,7 @@
   const ENGLISH_HINTS = ['date', 'amount', 'merchant', 'vendor', 'description', 'expense', 'category', 'receipt', 'employee',
     'total', 'purpose', 'currency', 'notes', 'type', 'cost'];
   function guessField(h) {
-    const n = norm(h).replace(/\s+/g, ' ');
+    const n = norm(h.replace(/([a-z])([A-Z])/g, '$1 $2')).replace(/[_\s]+/g, ' ');   // BusinessUnit -> business unit
     if (!n) return 'blank';
     const words = n.split(/[^a-z0-9#.一-鿿]+/).filter(Boolean);
     for (const [field, keys] of GUESS) {
@@ -1137,7 +1156,7 @@
     $('edDelim').value = delim === '\t' ? 'tab' : delim;
     // 英文表头：类别 / 星期用英文，日期有歧义时按美式 月/日
     // 判断表头语言：按整词计分，避免 "costo" 被当成英文 "cost"
-    const hdrWords = h => norm(h).split(/[^a-z0-9\u4e00-\u9fff]+/).filter(Boolean);
+    const hdrWords = h => norm(h.replace(/([a-z])([A-Z])/g, '$1 $2')).split(/[^a-z0-9\u4e00-\u9fff]+/).filter(Boolean);
     const ES_HINTS = ['fecha', 'importe', 'monto', 'proveedor', 'concepto', 'comprobante', 'gasto', 'empleado', 'costo', 'tipo',
       'descripcion', 'moneda', 'factura', 'nombre'];
     const score = hints => headers.filter(h => hdrWords(h).some(w => hints.includes(w))).length;

@@ -195,6 +195,12 @@ expense-dashboard/
 | `delimiter` | `,` / `;` / `tab` |
 | `dayFilter` / `sort` | all、weekday、weekend / asc、desc |
 | `header` / `totalRow` / `bom` | 是否输出表头行 / 合计行 / UTF-8 BOM |
+| `boolStyle` | 是否类字段的写法：YN / YesNo / TrueFalse / TF（TRUE/FALSE）/ 10 / zh |
+| `categoryMap` | 类别 → 自定义值（如公司 Expense Type），未填的类别用 `language` 的文字 |
+
+新增字段：`summary`（「类别值 - 商家或子类别」，英 / 西模板会翻译常用中文子类别）、`receipt_missing`（无凭证为是）。
+
+预置模板：首次启动写入可编辑模板「Company expense import」（14 列公司导入格式：ExpenseType 等 8 列为固定值待填写；Date 为 YYYY-MM-DD；Description 为中文摘要；ReceiptMissing 为 True/False），用 `app_setting` 表记录已写入，用户删除后不会重新出现；预置配置升级时，仅当数据库中的模板与旧版预置完全一致（未被用户修改）才自动更新。
 
 - 文本类单元格以 `= + - @` 开头时加 `'`，防止表格软件执行公式
 - 前端可导入公司 CSV 模板的表头，按关键词（中 / 西 / 英）自动匹配字段，并按示例行推断日期与金额格式
@@ -232,3 +238,5 @@ expense-dashboard/
 | 2026-11-29 | 周末标记（高亮、图表、筛选、合计）；CSV 导出模板（自定义列与格式、导入公司模板表头、预览、内置默认模板兼容旧格式） |
 | 2026-11-29 | 英文报销模板支持：英文表头识别、MMM D, YYYY / DD-MMM-YYYY 日期、1,234.56 金额格式、内置英文模板 |
 | 2026-11-29 | 凭证文件按「日期_类别_商家_金额」重命名并按消费年月归档；记录变更自动重命名；启动时整理旧文件；在 Finder 中显示 |
+| 2026-12-07 | 公司费用导入模板（14 列）：类别值对照、缺少凭证字段、英文摘要字段、预置可编辑模板；表头导入支持驼峰写法 |
+| 2026-12-07 | 公司模板调整：ExpenseType 改为固定值、ReceiptMissing 用 True/False、Description 用中文摘要；新增 TrueFalse 写法；预置模板未修改时自动升级 |

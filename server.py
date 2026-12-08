@@ -81,6 +81,10 @@ CREATE TABLE IF NOT EXISTS export_template (
   created_at    TEXT    NOT NULL,
   updated_at    TEXT    NOT NULL
 );
+CREATE TABLE IF NOT EXISTS app_setting (
+  key           TEXT PRIMARY KEY,
+  value         TEXT
+);
 """
 
 _lock = threading.Lock()
@@ -305,6 +309,29 @@ def organize_files(paths):
             organize_file(p)
         except OSError as err:
             print("警告：凭证文件重命名失败 %s: %s" % (p, err), file=sys.stderr)
+
+
+def seed_templates():
+    """首次启动时写入预置的可编辑导出模板（每个只写一次；用户删掉后不会再出现）。
+    若数据库里的模板仍是旧版预置配置（用户没改过），升级为新版配置。"""
+    with _lock:
+        for t in exporter.SEED_TEMPLATES:
+            cfg = exporter.validate_config(t["config"])
+            row = _conn.execute("SELECT id, config FROM export_template WHERE name = ?", (t["name"],)).fetchone()
+            if row is not None:
+                current = json.loads(row["config"])
+                if any(current == exporter.validate_config(old) for old in t.get("replaces", [])):
+                    _conn.execute("UPDATE export_template SET config = ?, updated_at = ? WHERE id = ?",
+                                  (json.dumps(cfg, ensure_ascii=False), now_iso(), row["id"]))
+                    print("已更新预置导出模板「%s」。" % t["name"])
+            key = "seeded_template:" + t["name"]
+            if _conn.execute("SELECT 1 FROM app_setting WHERE key = ?", (key,)).fetchone():
+                continue
+            if row is None:
+                _conn.execute("INSERT INTO export_template (name, config, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                              (t["name"], json.dumps(cfg, ensure_ascii=False), now_iso(), now_iso()))
+            _conn.execute("INSERT INTO app_setting (key, value) VALUES (?, ?)", (key, now_iso()))
+        _conn.commit()
 
 
 def organize_all():
@@ -943,6 +970,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init_db()
+    seed_templates()
     organize_all()
     try:
         httpd = ThreadingHTTPServer((HOST, PORT), Handler)

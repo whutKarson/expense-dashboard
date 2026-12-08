@@ -64,6 +64,12 @@ chmod +x ~/Documents/claude/expense-dashboard/start-dashboard.command
   Business Purpose / Description、Amount / Total、Currency、Receipt；Employee Name、Employee ID、Cost Center、
   Department、Project、Payment Method、City 等设为固定值；Tax、Amount (USD)、Approved By 等留空
 - 导入英文表头时自动切换为英文类别名（Lodging / Meals / Transportation / Other）、美式日期和 1,234.56 金额格式
+- 预置可编辑模板「Company expense import」（公司费用导入格式，14 列）：
+  `BusinessUnit, ExpenseTemplate, ExpenseType, Date, Amount, Currency, Description, Justification, MerchantName, CostCenter, ProjectNumber, TaskNumber, Location, ReceiptMissing`
+  - 首次使用：导出 CSV… → 选它 → 编辑，填写 BusinessUnit、ExpenseTemplate、ExpenseType、Justification、CostCenter、ProjectNumber、TaskNumber、Location 这几个固定值
+  - Description 为中文摘要「类别 - 商家」，没有商家时用子类别，例如 `交通 - Uber`、`餐饮 - 早餐`
+  - ReceiptMissing：没有凭证为 True，有凭证为 False
+  - 面向系统导入：日期 2026-11-20、金额 1234.56、无合计行、无 BOM
 - 模板保存在 `data/expenses.db` 里，随数据一起备份
 
 ## 小票识别（OCR）

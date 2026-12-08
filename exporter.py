@@ -27,6 +27,7 @@ FIELDS = [
     ("weekday", "星期"),
     ("day_type", "工作日/周末"),
     ("category", "类别"),
+    ("summary", "摘要（类别 - 商家）"),
     ("sub_category", "子类别"),
     ("merchant", "商家"),
     ("amount", "金额"),
@@ -34,6 +35,7 @@ FIELDS = [
     ("currency", "币种"),
     ("note", "备注"),
     ("attachment_count", "凭证数"),
+    ("receipt_missing", "缺少凭证（是/否）"),
     ("attachment_names", "凭证文件名"),
     ("id", "记录编号"),
     ("created_at", "创建时间"),
@@ -81,11 +83,56 @@ LANGUAGES = {
 AMOUNT_FORMATS = {"plain": "1234.56", "thousands": "1,234.56", "comma": "1234,56", "currency": "$1,234.56"}
 DELIMITERS = {",": ",", ";": ";", "tab": "\t"}
 DAY_FILTERS = {"all": "全部日期", "weekday": "仅工作日", "weekend": "仅周末"}
+BOOL_STYLES = {"YN": ("Y", "N"), "YesNo": ("Yes", "No"), "TrueFalse": ("True", "False"), "TF": ("TRUE", "FALSE"),
+               "10": ("1", "0"), "zh": ("是", "否")}
+CATEGORY_KEYS = ("HOTEL", "MEAL", "TRANSPORT", "OTHER")
+# 摘要（summary）里常用中文子类别的译名，英文 / 西语模板使用
+SUB_TRANSLATIONS = {
+    "早餐": ("Breakfast", "Desayuno"), "午餐": ("Lunch", "Comida"), "晚餐": ("Dinner", "Cena"),
+    "咖啡": ("Coffee", "Café"), "零食": ("Snacks", "Botanas"), "外卖": ("Food delivery", "Comida a domicilio"),
+    "住宿": ("Lodging", "Hospedaje"), "地铁": ("Metro", "Metro"), "公交": ("Bus", "Autobús"),
+    "出租车": ("Taxi", "Taxi"), "打车": ("Taxi", "Taxi"), "机票": ("Airfare", "Boleto de avión"),
+    "停车": ("Parking", "Estacionamiento"), "加油": ("Fuel", "Gasolina"), "高速费": ("Tolls", "Casetas"),
+}
 
 DEFAULTS = {
     "dateFormat": "YYYY-MM-DD", "language": "zh", "amountFormat": "plain", "delimiter": ",",
     "dayFilter": "all", "sort": "asc", "header": True, "totalRow": False, "bom": True,
+    "boolStyle": "YN", "categoryMap": {},
 }
+
+# 首次启动时写入数据库的可编辑模板（公司费用导入格式），固定值留空，由用户在界面里填写
+_COMPANY_V1 = dict(
+    DEFAULTS, language="en", dateFormat="YYYY-MM-DD", amountFormat="plain", bom=False, totalRow=False,
+    boolStyle="YN", categoryMap={"HOTEL": "Hotel", "MEAL": "Meals", "TRANSPORT": "Taxi", "OTHER": "Miscellaneous"},
+    columns=[
+        {"field": "constant", "header": "BusinessUnit", "value": ""},
+        {"field": "constant", "header": "ExpenseTemplate", "value": ""},
+        {"field": "category", "header": "ExpenseType"},
+        {"field": "date", "header": "Date"},
+        {"field": "amount", "header": "Amount"},
+        {"field": "currency", "header": "Currency"},
+        {"field": "summary", "header": "Description"},
+        {"field": "constant", "header": "Justification", "value": ""},
+        {"field": "merchant", "header": "MerchantName"},
+        {"field": "constant", "header": "CostCenter", "value": ""},
+        {"field": "constant", "header": "ProjectNumber", "value": ""},
+        {"field": "constant", "header": "TaskNumber", "value": ""},
+        {"field": "constant", "header": "Location", "value": ""},
+        {"field": "receipt_missing", "header": "ReceiptMissing"},
+    ])
+
+# 公司费用导入格式：ExpenseType 为固定值；日期 2026-11-20；ReceiptMissing 为 True/False；
+# Description 用中文摘要「类别 - 商家」（language=zh 决定摘要里的类别文字）
+_COMPANY_V2 = dict(_COMPANY_V1, language="zh", boolStyle="TrueFalse", categoryMap={}, columns=[
+    dict(c) if c["header"] != "ExpenseType" else {"field": "constant", "header": "ExpenseType", "value": ""}
+    for c in _COMPANY_V1["columns"]])
+
+# 首次启动时写入数据库的可编辑模板，固定值留空，由用户在界面里填写。
+# replaces：旧版预置配置；数据库里的模板若仍与旧版完全相同（用户没改过），启动时自动升级。
+SEED_TEMPLATES = [
+    {"name": "Company expense import", "config": _COMPANY_V2, "replaces": [_COMPANY_V1]},
+]
 
 BUILTIN_TEMPLATES = [
     {"id": "default", "name": "默认（与旧版相同）", "builtin": True, "config": dict(DEFAULTS, language="code", columns=[
@@ -118,7 +165,7 @@ BUILTIN_TEMPLATES = [
         {"field": "attachment_count", "header": "凭证数"},
     ])},
 ]
-TEXT_FIELDS = {"sub_category", "merchant", "note", "attachment_names", "constant"}
+TEXT_FIELDS = {"sub_category", "merchant", "note", "attachment_names", "constant", "summary", "category"}
 AMOUNT_FIELDS = {"amount", "amount_minor"}
 
 
@@ -132,6 +179,8 @@ def meta():
         "delimiters": [{"key": ",", "label": "逗号 ,"}, {"key": ";", "label": "分号 ;（西语 / 欧洲版 Excel）"},
                        {"key": "tab", "label": "制表符 Tab"}],
         "dayFilters": [{"key": k, "label": v} for k, v in DAY_FILTERS.items()],
+        "boolStyles": [{"key": k, "label": "%s / %s" % v} for k, v in BOOL_STYLES.items()],
+        "categoryLabels": {k: {lk: lv["cats"][k] for lk, lv in LANGUAGES.items()} for k in CATEGORY_KEYS},
         "defaults": DEFAULTS,
     }
 
@@ -172,6 +221,22 @@ def validate_config(cfg):
         out[key] = v
     for key in ("header", "totalRow", "bom"):
         out[key] = bool(cfg.get(key, DEFAULTS[key]))
+    style = cfg.get("boolStyle", DEFAULTS["boolStyle"])
+    if style not in BOOL_STYLES:
+        raise ValueError("boolStyle 的取值无效：%s" % style)
+    out["boolStyle"] = style
+    cmap = cfg.get("categoryMap") or {}
+    if not isinstance(cmap, dict):
+        raise ValueError("categoryMap 必须是对象")
+    out["categoryMap"] = {}
+    for k in CATEGORY_KEYS:
+        v = cmap.get(k)
+        if v is None or str(v).strip() == "":
+            continue
+        v = str(v).strip()
+        if len(v) > 80:
+            raise ValueError("类别 %s 对应的值太长" % k)
+        out["categoryMap"][k] = v
     return out
 
 
@@ -224,11 +289,18 @@ def build_table(rows, cfg):
     for r in rows:
         d = date.fromisoformat(r["spent_on"])
         total += r["amount_minor"]
+        cat_label = cfg.get("categoryMap", {}).get(r["category"]) or lang["cats"].get(r["category"], r["category"])
+        who = r.get("merchant") or r.get("sub_category") or ""
+        if cfg["language"] in ("en", "es") and who in SUB_TRANSLATIONS:
+            who = SUB_TRANSLATIONS[who][0 if cfg["language"] == "en" else 1]
+        yes, no = BOOL_STYLES[cfg.get("boolStyle", "YN")]
         vals = {
             "date": format_date(d, cfg["dateFormat"]),
             "weekday": lang["weekdays"][d.weekday()],
             "day_type": lang["day_type"][1 if _is_weekend(d) else 0],
-            "category": lang["cats"].get(r["category"], r["category"]),
+            "category": cat_label,
+            "summary": "%s - %s" % (cat_label, who) if who else cat_label,
+            "receipt_missing": yes if not r.get("attachment_count") else no,
             "sub_category": r.get("sub_category"),
             "merchant": r.get("merchant"),
             "amount": _amount(r["amount_minor"], cfg["amountFormat"]),
